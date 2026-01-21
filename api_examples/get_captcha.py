@@ -1,6 +1,5 @@
+# 使用示例:get_captcha()
 import nuist_xsxk_api
-
-# 使用示例
 
 try:
     captcha, uuid = nuist_xsxk_api.get_captcha()

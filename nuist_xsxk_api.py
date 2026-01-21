@@ -396,3 +396,64 @@ def getList(authorization_token, batch_id, teaching_class_type, page_size=100):
         return None
 
 #获取课程列表终止
+
+#提交选课请求开始
+import requests
+
+def addClass(authorization, batchid, clazz_type, clazz_id, secret_val):
+    """
+    添加选修课程
+    
+    Parameters:
+    -----------
+    authorization : str
+        认证令牌
+    batchid : str
+        批次ID
+    clazz_type : str
+        课程类型
+    clazz_id : str
+        课程ID
+    secret_val : str
+        安全验证值
+    """
+    
+    # 请求URL
+    url = "https://xsxk.nuist.edu.cn/xsxk/elective/clazz/add"
+    
+    # 请求头
+    headers = {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Authorization": authorization
+    }
+    
+    # 请求参数
+    params = {
+        "batchid": batchid
+    }
+    
+    # 请求体数据
+    data = {
+        "clazzType": clazz_type,
+        "clazzId": clazz_id,
+        "secretVal": secret_val
+    }
+    
+    try:
+        # 发送POST请求
+        response = requests.post(
+            url=url,
+            headers=headers,
+            params=params,
+            data=data,
+            timeout=10  # 设置超时时间
+        )
+        
+        # 返回响应结果
+        return response
+        
+    except requests.exceptions.RequestException as e:
+        print(f"请求发生错误: {e}")
+        return None
+
+#提交选课请求终止

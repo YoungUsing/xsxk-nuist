@@ -1,8 +1,57 @@
 import requests
 import json
-from typing import Union, Dict, Any
+from typing import Optional, Tuple
+from requests.exceptions import RequestException
 
-# 进阶版：带回调函数的版本
+def getsrvtime() -> Tuple[Optional[int], Optional[int]]:
+    """
+    获取选课系统时间戳和在线人数
+    
+    Returns:
+        Tuple[Optional[int], Optional[int]]: (时间戳, 在线人数)
+        如果获取失败，返回 (None, None)
+    """
+    url = "https://xsxk.nuist.edu.cn/xsxk/web/now"
+    
+    try:
+        # 发送POST请求
+        response = requests.post(url, timeout=10)
+        response.raise_for_status()  # 检查HTTP状态码
+        
+        # 解析JSON响应
+        result = response.json()
+        
+        # 检查返回的code和msg
+        if result.get("code") == 200 and result.get("msg") == "操作成功":
+            data = result.get("data", {})
+            current_time = data.get("currentTime")
+            online_count = data.get("onlineCount")
+            
+            # 验证数据类型
+            if isinstance(current_time, (int, float)) and isinstance(online_count, int):
+                return int(current_time), online_count
+            else:
+                print(f"数据类型错误: currentTime={current_time}, onlineCount={online_count}")
+                return None, None
+        else:
+            print(f"API返回错误: code={result.get('code')}, msg={result.get('msg')}")
+            return None, None
+            
+    except RequestException as e:
+        print(f"网络请求失败: {e}")
+        return None, None
+    except json.JSONDecodeError as e:
+        print(f"JSON解析失败: {e}")
+        return None, None
+    except Exception as e:
+        print(f"未知错误: {e}")
+        return None, None
+
+#验证码获取开始
+
+import requests
+import json
+from typing import Union, Dict, Any
 
 def get_captcha():
     """
@@ -44,4 +93,145 @@ def get_captcha():
     except Exception as e:
         raise Exception(f"获取验证码时发生错误: {str(e)}")
 
+#验证码获取终止
 
+#登录相关开始
+
+import requests
+import re
+import base64
+import json
+from Crypto.Cipher import AES
+from Crypto.Util.Padding import pad
+from typing import Dict, Optional, Any
+
+def aes_ecb_encrypt(text: str, key: str) -> str:
+    """
+    AES-ECB加密
+    """
+    # 将key和text转换为bytes
+    key_bytes = key.encode('utf-8')
+    text_bytes = text.encode('utf-8')
+    
+    # 创建AES ECB加密器
+    cipher = AES.new(key_bytes, AES.MODE_ECB)
+    
+    # 使用PKCS7填充
+    padded_text = pad(text_bytes, AES.block_size)
+    
+    # 加密
+    encrypted = cipher.encrypt(padded_text)
+    
+    # 返回base64编码
+    return base64.b64encode(encrypted).decode('utf-8')
+
+def get_aes_key() -> str:
+    """
+    从网页获取AES密钥
+    """
+    url = "https://xsxk.nuist.edu.cn/xsxk/profile/index.html"
+    
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    }
+    
+    try:
+        response = requests.get(url, headers=headers, timeout=10)
+        response.raise_for_status()
+        
+        # 使用正则表达式提取aesKey
+        # 匹配 loginVue.loginForm.aesKey = 'xxxx' 格式
+        pattern = r"loginVue\.loginForm\.aesKey\s*=\s*['\"]([^'\"]+)['\"]"
+        match = re.search(pattern, response.text)
+        
+        if match:
+            aes_key = match.group(1)
+            print(f"成功获取AES密钥: {aes_key}")
+            return aes_key
+        else:
+            raise ValueError("未找到AES密钥，请检查网页结构")
+            
+    except requests.RequestException as e:
+        raise ConnectionError(f"获取AES密钥失败: {e}")
+    except Exception as e:
+        raise ValueError(f"解析AES密钥失败: {e}")
+
+def login(loginname: str, password: str, captcha: str, uuid: str) -> Dict[str, Any]:
+    """
+    登录函数
+    
+    Args:
+        loginname: 登录名（学号）
+        password: 密码
+        captcha: 验证码
+        uuid: 验证码UUID
+    
+    Returns:
+        登录成功返回data部分，失败抛出异常
+        
+    Raises:
+        ConnectionError: 网络连接错误
+        ValueError: 参数错误或解析失败
+        Exception: 登录失败，包含错误信息
+    """
+    
+    # 1. 获取AES密钥
+    print("正在获取AES密钥...")
+    aes_key = get_aes_key()
+    
+    # 2. 加密密码
+    print("正在加密密码...")
+    encrypted_password = aes_ecb_encrypt(password, aes_key)
+    
+    # 3. 准备请求数据
+    login_url = "https://xsxk.nuist.edu.cn/xsxk/auth/login"
+    
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'application/json, text/plain, */*',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Origin': 'https://xsxk.nuist.edu.cn',
+        'Referer': 'https://xsxk.nuist.edu.cn/xsxk/profile/index.html',
+    }
+    
+    data = {
+        'loginname': loginname,
+        'password': encrypted_password,
+        'captcha': captcha,
+        'uuid': uuid
+    }
+    
+    # 4. 发送登录请求
+    print("正在发送登录请求...")
+    try:
+        response = requests.post(login_url, headers=headers, data=data, timeout=10)
+        response.raise_for_status()
+        
+        # 解析响应
+        result = response.json()
+        print(f"响应状态码: {result.get('code')}")
+        print(f"响应消息: {result.get('msg')}")
+        
+        # 检查登录结果
+        if result.get('code') == 200:
+            data = result.get('data')
+            if data is not None:
+                print("登录成功！")
+                return data
+            else:
+                raise Exception("登录失败: 响应数据为空")
+        else:
+            error_msg = result.get('msg', '未知错误')
+            raise Exception(f"登录失败: {error_msg}")
+            
+    except requests.RequestException as e:
+        raise ConnectionError(f"网络请求失败: {e}")
+    except json.JSONDecodeError:
+        raise ValueError("响应不是有效的JSON格式")
+    except Exception as e:
+        raise e
+    
+#登录相关终止

@@ -335,3 +335,64 @@ def refreshBatchList(auth_token, batch_id):
 
 
 #刷新选课批次列表终止
+
+#获取课程列表开始
+import requests
+import json
+
+def getList(authorization_token, batch_id, teaching_class_type, page_size=100):
+    """
+    获取课程列表
+    
+    参数:
+    authorization_token: 认证token
+    batch_id: 批次ID
+    teaching_class_type: 教学班类型
+    page_number: 页码，默认为1
+    page_size: 每页大小，默认为100
+    
+    返回:
+    响应结果
+    """
+    # 请求URL
+    url = "https://xsxk.nuist.edu.cn/xsxk/elective/clazz/list"
+    
+    # 请求头
+    headers = {
+        "authorization": authorization_token,
+        "batchid": batch_id,
+        "Content-Type": "application/json",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    }
+    
+    # 请求体
+    payload = {
+        "teachingClassType": teaching_class_type,
+        "pageNumber": 1,
+        "pageSize": page_size,
+        "orderBy": "",
+        "campus": "01",
+        "SFYX": "2"
+    }
+    
+    try:
+        # 发送POST请求
+        response = requests.post(
+            url=url,
+            headers=headers,
+            data=json.dumps(payload),  # 将字典转换为JSON字符串
+            timeout=10
+        )
+        
+        # 返回响应结果
+        response.raise_for_status()  # 如果响应状态码不是200，将抛出异常
+        return response.json()
+        
+    except requests.exceptions.RequestException as e:
+        print(f"请求失败: {e}")
+        return None
+    except json.JSONDecodeError as e:
+        print(f"JSON解析失败: {e}")
+        return None
+
+#获取课程列表终止

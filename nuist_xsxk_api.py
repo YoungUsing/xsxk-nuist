@@ -238,3 +238,100 @@ def login(loginname: str, password: str, captcha: str, uuid: str) -> Dict[str, A
         raise e
     
 #登录相关终止
+
+#刷新选课批次列表开始
+import requests
+import json
+
+def refreshBatchList(auth_token, batch_id):
+    """
+    发送POST请求到指定接口
+    
+    Args:
+        auth_token: 授权token
+        batch_id: 批次ID
+    """
+    # 请求URL
+    url = "https://xsxk.nuist.edu.cn/xsxk/elective/user"
+    
+    # 设置请求头，包含Authorization
+    headers = {
+        "Authorization": auth_token,
+        "Content-Type": "application/x-www-form-urlencoded",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Origin": "https://xsxk.nuist.edu.cn",
+        "Referer": "https://xsxk.nuist.edu.cn/xsxk/elective/index.html"
+    }
+    
+    # 请求体，包含batchid参数
+    # 根据您的需求调整请求体格式，这里假设需要传入batchid
+    payload = "batchId=" + batch_id
+
+    try:
+        print(f"发送POST请求到: {url}")
+        print(f"Authorization Token: {auth_token[:20]}...")
+        print(f"批次ID: {batch_id}")
+        
+        # 发送POST请求
+        response = requests.post(
+            url, 
+            headers=headers, 
+            data=payload,
+            timeout=10
+        )
+        # 检查响应状态码
+        if response.status_code == 200:
+            # 解析JSON响应
+            response_data = response.json()
+            
+            # 检查返回的code是否为200
+            if response_data.get("code") == 200:
+                # 返回data字段
+                data = response_data.get("data", {})
+                return {
+                    "success": True,
+                    "data": data,
+                    "raw_response": response_data
+                }
+            else:
+                error_msg = f"请求失败，返回码: {response_data.get('code')}, 消息: {response_data.get('msg')}"
+                return {
+                    "success": False,
+                    "error": error_msg,
+                    "raw_response": response_data
+                }
+        else:
+            error_msg = f"HTTP请求失败，状态码: {response.status_code}"
+            return {
+                "success": False,
+                "error": error_msg,
+                "raw_response": response.text
+            }
+            
+    except requests.exceptions.Timeout:
+        error_msg = "请求超时"
+        print(error_msg)
+        return {
+            "success": False,
+            "error": error_msg
+        }
+    except requests.exceptions.RequestException as e:
+        error_msg = f"请求发生异常: {e}"
+        print(error_msg)
+        return {
+            "success": False,
+            "error": error_msg
+        }
+    except json.JSONDecodeError as e:
+        error_msg = f"JSON解析错误: {e}"
+        print(error_msg)
+        print(f"响应内容: {response.text}")
+        return {
+            "success": False,
+            "error": error_msg,
+            "raw_response": response.text
+        }
+
+
+#刷新选课批次列表终止

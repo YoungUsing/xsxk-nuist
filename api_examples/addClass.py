@@ -18,13 +18,7 @@ if __name__ == "__main__":
     secret_value = "abc123"  # 安全验证值
     
     # 调用函数
-    result = nuist_xsxk_api.addClass(
-        authorization=auth_token,
-        batchid=batch_id,
-        clazz_type=course_type,
-        clazz_id=course_id,
-        secret_val=secret_value
-    )
+    result = nuist_xsxk_api.addClass(auth_token,batch_id,course_type,course_id,secret_value)
     
     # 处理响应
     if result is not None:

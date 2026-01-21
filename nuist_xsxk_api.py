@@ -1,9 +1,10 @@
+##时间获取开始
 import requests
 import json
 from typing import Optional, Tuple
 from requests.exceptions import RequestException
 
-def getsrvtime() -> Tuple[Optional[int], Optional[int]]:
+def getSRVTime() -> Tuple[Optional[int], Optional[int]]:
     """
     获取选课系统时间戳和在线人数
     
@@ -47,13 +48,15 @@ def getsrvtime() -> Tuple[Optional[int], Optional[int]]:
         print(f"未知错误: {e}")
         return None, None
 
+#时间获取终止
+
 #验证码获取开始
 
 import requests
 import json
 from typing import Union, Dict, Any
 
-def get_captcha():
+def getCaptcha():
     """
     获取验证码和UUID
     返回值:

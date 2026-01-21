@@ -9,7 +9,7 @@ import nuist_xsxk_api
 # 使用示例
 if __name__ == "__main__":
     # 基本使用
-    timestamp, count = nuist_xsxk_api.getsrvtime()
+    timestamp, count = nuist_xsxk_api.getSRVTime()
     
     if timestamp and count:
         print(f"当前时间戳: {timestamp}")

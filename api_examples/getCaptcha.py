@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import nuist_xsxk_api
 
 try:
-    captcha, uuid = nuist_xsxk_api.get_captcha()
+    captcha, uuid = nuist_xsxk_api.getCaptcha()
     print(f"UUID: {uuid}")
     print(f"验证码base64数据长度: {len(captcha)}")
     

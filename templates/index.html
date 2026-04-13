@@ -19,6 +19,7 @@
         .jxb-card .card-footer { margin-top: 10px; display: flex; justify-content: space-between; align-items: center; }
         .expand-icon { transition: transform 0.2s; display: inline-block; width: 16px; text-align: center; }
         .login-form .input-group { flex-wrap: nowrap; }
+        .plain-card-container { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; padding: 16px; }
     </style>
 </head>
 <body class="bg-light">
@@ -127,15 +128,15 @@
                 </div>
             </div>
 
-            <!-- 课程列表（分组展开） -->
+            <!-- 课程列表区域（动态渲染） -->
             <div class="card">
                 <div class="card-header d-flex justify-content-between align-items-center">
                     <span>📖 课程列表</span>
                     <span id="courseCount" class="badge bg-secondary">0 门课程</span>
                 </div>
-                <div class="card-body p-0">
+                <div class="card-body p-0" id="courseListContainer">
                     <div class="table-responsive">
-                        <table class="table table-hover mb-0">
+                        <table class="table table-hover mb-0" id="courseTable">
                             <thead class="table-light">
                                 <tr>
                                     <th style="width: 40px;"></th>
@@ -152,7 +153,7 @@
                             </tbody>
                         </table>
                     </div>
-                    <!-- 分页控件 -->
+                    <div id="plainCardsContainer" class="plain-card-container" style="display: none;"></div>
                     <div id="paginationContainer" class="pagination-container" style="display: none;"></div>
                 </div>
             </div>
@@ -183,13 +184,14 @@
         let queueTimers = new Map();
         const toast = new bootstrap.Toast(document.getElementById('liveToast'));
 
-        // 课程数据（按课程分组）
-        let groupedCourses = [];          // 每个元素包含课程信息和 tcList
+        // 课程数据
+        let rawRows = [];                // API 返回的原始 rows
+        let isGroupedMode = false;       // 是否为分组模式（存在 tcList）
         let currentPage = 1;
         let pageSize = 50;
-        let totalGroups = 0;
+        let totalItems = 0;
 
-        // 当前展开的课程ID集合
+        // 展开状态（仅分组模式使用）
         let expandedCourseIds = new Set();
 
         function showToast(msg, isError = false) {
@@ -317,7 +319,7 @@
             ).join('');
         }
 
-        // ---------- 课程加载与分组（修正：使用 tcList） ----------
+        // ---------- 课程加载与渲染分发 ----------
         async function loadCourses(page = 1) {
             const batchId = document.getElementById('batchSelect').value;
             const teachingClassType = document.getElementById('teachingClassTypeSelect').value;
@@ -343,14 +345,24 @@
                 const data = await resp.json();
                 if (data.success) {
                     const responseData = data.data;
-                    const rows = responseData?.data?.rows || responseData?.rows || [];
-                    totalGroups = responseData?.data?.total || responseData?.total || rows.length;
-                    
-                    // 直接使用 rows 作为课程分组数据（每个元素已经包含 tcList）
-                    groupedCourses = rows;
+                    rawRows = responseData?.data?.rows || responseData?.rows || [];
+                    totalItems = responseData?.data?.total || responseData?.total || rawRows.length;
                     currentPage = page;
-                    expandedCourseIds.clear();
-                    renderCourseTable();
+
+                    // 判断是否为分组模式：检查第一个元素是否有 tcList 且长度>0
+                    isGroupedMode = rawRows.length > 0 && rawRows[0].tcList && rawRows[0].tcList.length > 0;
+                    
+                    if (isGroupedMode) {
+                        document.getElementById('courseTable').style.display = 'table';
+                        document.getElementById('plainCardsContainer').style.display = 'none';
+                        expandedCourseIds.clear();
+                        renderGroupedTable();
+                    } else {
+                        document.getElementById('courseTable').style.display = 'none';
+                        document.getElementById('plainCardsContainer').style.display = 'grid';
+                        renderPlainCards();
+                    }
+                    document.getElementById('courseCount').innerText = `${totalItems} 个条目`;
                     renderPagination();
                 } else {
                     showToast('加载课程失败: ' + (data.error || '未知错误'), true);
@@ -373,28 +385,63 @@
             return nowServer >= beginTime;
         }
 
-        // 渲染课程分组表格（使用 tcList）
-        function renderCourseTable() {
+        // 生成教学班卡片 HTML（通用）
+        function renderJxbCard(jxb, courseName = '', extraInfo = {}) {
+            const teacher = jxb.SKJS || '未知教师';
+            const timePlace = jxb.YPSJDD || jxb.teachingPlace || '未安排';
+            const selected = jxb.YXRS || 0;
+            const capacity = jxb.KRL || jxb.classCapacity || 0;
+            const clazzId = jxb.JXBID || '';
+            const clazzType = document.getElementById('teachingClassTypeSelect').value;
+            const secretVal = jxb.secretVal || '';
+            const kxh = jxb.KXH || '';
+            const started = isCourseStarted();
+            
+            const btnHtml = started 
+                ? `<button class="btn btn-sm btn-primary select-jxb-btn" data-jxb='${JSON.stringify({clazzId, clazzType, secretVal, courseName, teacher, timePlace, kxh})}'>选课</button>`
+                : `<button class="btn btn-sm btn-warning queue-jxb-btn" data-jxb='${JSON.stringify({clazzId, clazzType, secretVal, courseName, teacher, timePlace, kxh})}'>预定</button>`;
+
+            return `<div class="jxb-card">
+                <div class="card-title">📖 ${courseName || '未知课程'}</div>
+                <div class="card-detail">👨‍🏫 ${teacher} ${kxh ? '(课序号: '+kxh+')' : ''}</div>
+                <div class="card-detail">🕒 ${timePlace}</div>
+                <div class="card-detail">📊 已选/容量: ${selected}/${capacity}</div>
+                <div class="card-footer">
+                    <span class="badge bg-secondary">ID: ${clazzId}</span>
+                    ${btnHtml}
+                </div>
+            </div>`;
+        }
+
+        // 平铺卡片模式（通识选修课等）
+        function renderPlainCards() {
+            const container = document.getElementById('plainCardsContainer');
+            let html = '';
+            rawRows.forEach(jxb => {
+                const courseName = jxb.KCM || '未知课程';
+                html += renderJxbCard(jxb, courseName);
+            });
+            container.innerHTML = html || '<p class="text-muted text-center w-100 py-4">暂无课程</p>';
+            bindCardButtons();
+        }
+
+        // 分组表格模式（存在 tcList）
+        function renderGroupedTable() {
             const tbody = document.getElementById('courseTableBody');
-            document.getElementById('courseCount').innerText = `${totalGroups} 门课程`;
-            if (groupedCourses.length === 0) {
+            if (rawRows.length === 0) {
                 tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-4">该批次下暂无课程</td></tr>';
                 return;
             }
 
-            const started = isCourseStarted();
             let html = '';
-            groupedCourses.forEach(course => {
+            rawRows.forEach(course => {
                 const courseId = course.KCH;
                 const isExpanded = expandedCourseIds.has(courseId);
                 const tcList = course.tcList || [];
                 const jxbCount = tcList.length;
                 
-                // 主行
                 html += `<tr class="course-row" data-course-id="${courseId}">
-                    <td class="text-center">
-                        <span class="expand-icon">${isExpanded ? '▼' : '▶'}</span>
-                    </td>
+                    <td class="text-center"><span class="expand-icon">${isExpanded ? '▼' : '▶'}</span></td>
                     <td>${course.KCH || '-'}</td>
                     <td>${course.KCM || '-'}</td>
                     <td>${course.XF || '-'}</td>
@@ -403,53 +450,24 @@
                     <td>${jxbCount} 个班</td>
                 </tr>`;
 
-                // 展开区域：教学班卡片（来自 tcList）
-                if (isExpanded && tcList.length > 0) {
+                if (isExpanded) {
                     html += `<tr class="jxb-expand-row" data-course-id="${courseId}">
                         <td colspan="7" style="padding: 0 16px 16px 40px; background: #fafbfc;">
                             <div class="row g-3 mt-2">`;
-                    
-                    tcList.forEach(jxb => {
-                        const teacher = jxb.SKJS || '未知教师';
-                        const timePlace = jxb.YPSJDD || jxb.teachingPlace || '未安排';
-                        const selected = jxb.YXRS || 0;
-                        const capacity = jxb.KRL || jxb.classCapacity || 0;
-                        const clazzId = jxb.JXBID || '';
-                        const clazzType = document.getElementById('teachingClassTypeSelect').value;
-                        const secretVal = jxb.secretVal || '';
-                        const courseName = course.KCM;
-                        const kxh = jxb.KXH || '';
-                        
-                        const btnHtml = started 
-                            ? `<button class="btn btn-sm btn-primary select-jxb-btn" data-jxb='${JSON.stringify({clazzId, clazzType, secretVal, courseName, teacher, timePlace, kxh})}'>选课</button>`
-                            : `<button class="btn btn-sm btn-warning queue-jxb-btn" data-jxb='${JSON.stringify({clazzId, clazzType, secretVal, courseName, teacher, timePlace, kxh})}'>预定</button>`;
-
-                        html += `<div class="col-md-6 col-lg-4">
-                            <div class="jxb-card">
-                                <div class="card-title">👨‍🏫 ${teacher} (课序号: ${kxh})</div>
-                                <div class="card-detail">🕒 ${timePlace}</div>
-                                <div class="card-detail">📊 已选/容量: ${selected}/${capacity}</div>
-                                <div class="card-footer">
-                                    <span class="badge bg-secondary">ID: ${clazzId}</span>
-                                    ${btnHtml}
-                                </div>
-                            </div>
-                        </div>`;
-                    });
-                    
+                    if (tcList.length > 0) {
+                        tcList.forEach(jxb => {
+                            html += `<div class="col-md-6 col-lg-4">${renderJxbCard(jxb, course.KCM)}</div>`;
+                        });
+                    } else {
+                        html += `<div class="col-12 text-muted text-center py-3">该课程暂无教学班</div>`;
+                    }
                     html += `</div></td></tr>`;
-                } else if (isExpanded && tcList.length === 0) {
-                    html += `<tr class="jxb-expand-row" data-course-id="${courseId}">
-                        <td colspan="7" style="padding: 16px; background: #fafbfc; text-align: center; color: #999;">
-                            该课程暂无教学班信息
-                        </td>
-                    </tr>`;
                 }
             });
 
             tbody.innerHTML = html;
 
-            // 绑定主行点击事件（展开/收起）
+            // 绑定主行点击事件
             document.querySelectorAll('.course-row').forEach(row => {
                 row.addEventListener('click', (e) => {
                     if (e.target.closest('button')) return;
@@ -459,11 +477,16 @@
                     } else {
                         expandedCourseIds.add(courseId);
                     }
-                    renderCourseTable();
+                    renderGroupedTable();
+                    bindCardButtons(); // 重新绑定卡片按钮
                 });
             });
 
-            // 绑定选课按钮
+            bindCardButtons();
+        }
+
+        // 绑定卡片中的选课/预定按钮事件
+        function bindCardButtons() {
             document.querySelectorAll('.select-jxb-btn').forEach(btn => {
                 btn.addEventListener('click', async (e) => {
                     e.stopPropagation();
@@ -472,7 +495,6 @@
                 });
             });
 
-            // 绑定预定按钮
             document.querySelectorAll('.queue-jxb-btn').forEach(btn => {
                 btn.addEventListener('click', (e) => {
                     e.stopPropagation();
@@ -485,12 +507,12 @@
         // 分页渲染
         function renderPagination() {
             const container = document.getElementById('paginationContainer');
-            if (totalGroups <= pageSize) {
+            if (totalItems <= pageSize) {
                 container.style.display = 'none';
                 return;
             }
             container.style.display = 'flex';
-            const totalPages = Math.ceil(totalGroups / pageSize);
+            const totalPages = Math.ceil(totalItems / pageSize);
             
             let html = `
                 <button class="btn btn-sm btn-outline-secondary" ${currentPage === 1 ? 'disabled' : ''} onclick="goToPage(${currentPage - 1})">上一页</button>
@@ -517,14 +539,14 @@
         }
 
         window.goToPage = (page) => {
-            if (page < 1 || page > Math.ceil(totalGroups / pageSize)) return;
+            if (page < 1 || page > Math.ceil(totalItems / pageSize)) return;
             loadCourses(page);
         };
 
         window.jumpToPage = () => {
             const input = document.getElementById('pageJumpInput');
             const page = parseInt(input.value);
-            const max = Math.ceil(totalGroups / pageSize);
+            const max = Math.ceil(totalItems / pageSize);
             if (page >= 1 && page <= max) {
                 loadCourses(page);
             } else {

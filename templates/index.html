@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="zh">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NUIST 抢课助手</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        .log-box {
+            height: 250px;
+            overflow-y: auto;
+            background: #f8f9fa;
+            padding: 10px;
+            font-family: monospace;
+            font-size: 14px;
+        }
+
+        .captcha-img {
+            width: 120px;
+            height: 40px;
+            object-fit: contain;
+            cursor: pointer;
+            border: 1px solid #ddd;
+        }
+    </style>
+</head>
+
+<body class="container py-4">
+    <h2>⏱️ 南信大选课抢课工具</h2>
+    <hr>
+
+    <!-- 登录卡片 -->
+    <div class="card mb-3" id="login-card">
+        <div class="card-header">🔐 登录</div>
+        <div class="card-body">
+            <div class="row g-2">
+                <div class="col-md-3">
+                    <input type="text" class="form-control" id="loginname" placeholder="学号">
+                </div>
+                <div class="col-md-3">
+                    <input type="password" class="form-control" id="password" placeholder="密码">
+                </div>
+                <div class="col-md-2">
+                    <input type="text" class="form-control" id="captchaInput" placeholder="验证码">
+                </div>
+                <div class="col-md-2">
+                    <img id="captchaImg" src="" alt="点击刷新" class="captcha-img" title="点击刷新">
+                </div>
+                <div class="col-md-2">
+                    <button class="btn btn-primary w-100" id="loginBtn">登录</button>
+                </div>
+            </div>
+            <div class="mt-2 text-muted small" id="loginStatus"></div>
+        </div>
+    </div>
+
+    <!-- 状态栏（手动刷新时间） -->
+    <div class="alert alert-info d-flex justify-content-between align-items-center">
+        <span>🕒 <span id="serverTimeDisplay">获取中...</span> ｜ 在线人数: <span id="onlineCount">-</span></span>
+        <span>⏱️ 偏移: <span id="offsetDisplay">-</span> ms</span>
+        <div>
+            <button class="btn btn-sm btn-outline-primary me-2" id="refreshTimeBtn">🔄 刷新时间</button>
+            <button class="btn btn-sm btn-outline-secondary" id="logoutBtn" style="display:none;">退出登录</button>
+        </div>
+    </div>
+
+    <!-- 选课参数 -->
+    <div class="row mb-3">
+        <div class="col-md-3">
+            <label>批次 (batchId)</label>
+            <select class="form-select" id="batchIdSelect">
+                <option value="">请先登录</option>
+            </select>
+        </div>
+        <div class="col-md-3">
+            <label>教学班类型</label>
+            <input type="text" class="form-control" id="teachingClassType" placeholder="例如: 01" value="01">
+        </div>
+        <div class="col-md-2">
+            <label>每页数量</label>
+            <input type="number" class="form-control" id="pageSize" value="100">
+        </div>
+        <div class="col-md-4 d-flex align-items-end">
+            <button class="btn btn-success me-2" id="refreshBatchBtn">刷新批次</button>
+            <button class="btn btn-info" id="getCoursesBtn">获取课程列表</button>
+        </div>
+    </div>
+
+    <!-- 课程列表 -->
+    <div class="card mb-3">
+        <div class="card-header">📚 可选课程</div>
+        <div class="card-body p-0" style="max-height: 300px; overflow-y: auto;">
+            <table class="table table-sm table-hover mb-0">
+                <thead class="table-light sticky-top">
+                    <tr>
+                        <th>课程名</th>
+                        <th>教师</th>
+                        <th>已选/容量</th>
+                        <th>clazzId</th>
+                        <th>clazzType</th>
+                        <th>secretVal</th>
+                        <th>操作</th>
+                    </tr>
+                </thead>
+                <tbody id="courseTableBody"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- 抢课控制 -->
+    <div class="card mb-3">
+        <div class="card-header">⚡ 抢课任务</div>
+        <div class="card-body">
+            <div class="row g-2 align-items-end">
+                <div class="col-md-3">
+                    <label>目标时间 (服务器时间)</label>
+                    <input type="datetime-local" class="form-control" id="targetTime" step="1">
+                </div>
+                <div class="col-md-3">
+                    <label>clazzType</label>
+                    <input type="text" class="form-control" id="grabClazzType" readonly>
+                </div>
+                <div class="col-md-3">
+                    <label>clazzId</label>
+                    <input type="text" class="form-control" id="grabClazzId" readonly>
+                </div>
+                <div class="col-md-3">
+                    <label>secretVal</label>
+                    <input type="text" class="form-control" id="grabSecretVal" readonly>
+                </div>
+            </div>
+            <div class="mt-3">
+                <button class="btn btn-danger" id="startGrabBtn" disabled>开始抢课</button>
+                <button class="btn btn-warning" id="stopGrabBtn" disabled>停止任务</button>
+                <span class="ms-3" id="taskStatus"></span>
+            </div>
+        </div>
+    </div>
+
+    <!-- 日志区域 -->
+    <div class="card">
+        <div class="card-header d-flex justify-content-between">
+            <span>📋 运行日志</span>
+            <button class="btn btn-sm btn-outline-secondary" id="clearLogsBtn">清空</button>
+        </div>
+        <div class="card-body log-box" id="logContainer"></div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+        // 全局变量
+        let currentUuid = '';
+        let token = null;
+        let pollingInterval = null;
+        let localTimerInterval = null;
+        let serverTimeOffset = 0;   // 毫秒偏移量
+
+        // 初始化
+        document.addEventListener('DOMContentLoaded', () => {
+            refreshCaptcha();
+            refreshServerTime();    // 首次获取偏移
+            localTimerInterval = setInterval(updateLocalServerTime, 1000);
+            pollingInterval = setInterval(fetchLogs, 1000);
+            checkLoginStatus();
+
+            // 事件绑定
+            document.getElementById('captchaImg').addEventListener('click', refreshCaptcha);
+            document.getElementById('loginBtn').addEventListener('click', doLogin);
+            document.getElementById('logoutBtn').addEventListener('click', doLogout);
+            document.getElementById('refreshTimeBtn').addEventListener('click', refreshServerTime);
+            document.getElementById('refreshBatchBtn').addEventListener('click', refreshBatch);
+            document.getElementById('getCoursesBtn').addEventListener('click', fetchCourses);
+            document.getElementById('startGrabBtn').addEventListener('click', startGrab);
+            document.getElementById('stopGrabBtn').addEventListener('click', stopGrab);
+            document.getElementById('clearLogsBtn').addEventListener('click', () => {
+                document.getElementById('logContainer').innerHTML = '';
+            });
+        });
+
+        window.addEventListener('beforeunload', () => {
+            if (localTimerInterval) clearInterval(localTimerInterval);
+            if (pollingInterval) clearInterval(pollingInterval);
+        });
+
+        // 本地更新服务器时间显示（每秒）
+        function updateLocalServerTime() {
+            if (serverTimeOffset !== undefined) {
+                const serverNow = Date.now() + serverTimeOffset;
+                document.getElementById('serverTimeDisplay').innerText =
+                    new Date(serverNow).toLocaleTimeString('zh-CN', { hour12: false });
+            }
+        }
+
+        // 手动刷新服务器时间（获取偏移量）
+        async function refreshServerTime() {
+            try {
+                const resp = await fetch('/api/server_time');
+                const data = await resp.json();
+                if (data.success) {
+                    serverTimeOffset = data.offset_ms;
+                    document.getElementById('onlineCount').innerText = data.online_count || '-';
+                    document.getElementById('offsetDisplay').innerText = serverTimeOffset;
+                    updateLocalServerTime();
+                    addLocalLog(`时间已刷新，偏移: ${serverTimeOffset} ms`);
+                } else {
+                    alert('获取服务器时间失败');
+                }
+            } catch (e) {
+                alert('网络错误');
+            }
+        }
+
+        // 本地添加日志（不经过后端）
+        function addLocalLog(msg) {
+            const container = document.getElementById('logContainer');
+            const time = new Date().toLocaleTimeString();
+            container.innerHTML += `<div>[${time}] [INFO] ${msg}</div>`;
+            container.scrollTop = container.scrollHeight;
+        }
+
+        // 刷新验证码
+        async function refreshCaptcha() {
+            try {
+                const resp = await fetch('/api/get_captcha', { method: 'POST' });
+                const data = await resp.json();
+                if (data.success) {
+                    let captchaData = data.captcha;
+                    if (!captchaData.startsWith('data:image')) {
+                        captchaData = 'data:image/png;base64,' + captchaData;
+                    }
+                    document.getElementById('captchaImg').src = captchaData;
+                    currentUuid = data.uuid;
+                } else {
+                    alert('获取验证码失败: ' + data.error);
+                }
+            } catch (e) {
+                alert('网络错误');
+            }
+        }
+
+        // 登录
+        async function doLogin() {
+            const loginname = document.getElementById('loginname').value;
+            const password = document.getElementById('password').value;
+            const captcha = document.getElementById('captchaInput').value;
+            const resp = await fetch('/api/login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ loginname, password, captcha, uuid: currentUuid })
+            });
+            const data = await resp.json();
+            if (data.success) {
+                token = data.token;
+                document.getElementById('loginStatus').innerText = '✅ 登录成功';
+                document.getElementById('logoutBtn').style.display = 'inline-block';
+                document.getElementById('startGrabBtn').disabled = false;
+                fetchBatches();  // 加载批次列表
+            } else {
+                alert('登录失败: ' + data.error);
+                refreshCaptcha();
+            }
+        }
+
+        // 退出登录
+        async function doLogout() {
+            await fetch('/api/logout', { method: 'POST' });
+            token = null;
+            document.getElementById('loginStatus').innerText = '';
+            document.getElementById('logoutBtn').style.display = 'none';
+            document.getElementById('startGrabBtn').disabled = true;
+            document.getElementById('batchIdSelect').innerHTML = '<option value="">请先登录</option>';
+        }
+
+        // 检查登录状态
+        async function checkLoginStatus() {
+            const resp = await fetch('/api/status');
+            const data = await resp.json();
+            if (data.logged_in) {
+                document.getElementById('logoutBtn').style.display = 'inline-block';
+                document.getElementById('startGrabBtn').disabled = false;
+                fetchBatches();
+            } else {
+                document.getElementById('logoutBtn').style.display = 'none';
+                document.getElementById('startGrabBtn').disabled = true;
+            }
+        }
+
+        // 获取批次列表
+        async function fetchBatches() {
+            const resp = await fetch('/api/batches');
+            const data = await resp.json();
+            const select = document.getElementById('batchIdSelect');
+            select.innerHTML = '';
+            if (data.success && data.batches.length > 0) {
+                data.batches.forEach(b => {
+                    const opt = document.createElement('option');
+                    opt.value = b.id;
+                    opt.textContent = `${b.name} (${b.id})`;
+                    select.appendChild(opt);
+                });
+            } else {
+                const opt = document.createElement('option');
+                opt.value = '';
+                opt.textContent = '无可用批次，请手动输入';
+                select.appendChild(opt);
+                // 若需要手动输入，可在此添加一个输入框，此处略
+            }
+        }
+
+        // 刷新批次
+        async function refreshBatch() {
+            const batchId = document.getElementById('batchIdSelect').value;
+            if (!batchId) return alert('请选择批次');
+            const resp = await fetch('/api/refresh_batch', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ batchId })
+            });
+            const data = await resp.json();
+            if (data.success) alert('批次刷新成功');
+            else alert('刷新失败: ' + data.error);
+        }
+
+        // 获取课程列表
+        async function fetchCourses() {
+            const batchId = document.getElementById('batchIdSelect').value;
+            const teachingClassType = document.getElementById('teachingClassType').value;
+            const pageSize = document.getElementById('pageSize').value;
+            if (!batchId) return alert('请选择批次');
+            const resp = await fetch('/api/get_courses', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ batchId, teachingClassType, pageSize })
+            });
+            const data = await resp.json();
+            if (data.success) {
+                renderCourseTable(data.data.rows || []);
+            } else {
+                alert('获取失败: ' + data.error);
+            }
+        }
+
+        // 渲染课程表格
+        function renderCourseTable(rows) {
+            const tbody = document.getElementById('courseTableBody');
+            tbody.innerHTML = '';
+            rows.forEach(c => {
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td>${c.courseName || ''}</td>
+                    <td>${c.teacherName || ''}</td>
+                    <td>${c.selectedCount || 0}/${c.capacity || 0}</td>
+                    <td>${c.clazzId || ''}</td>
+                    <td>${c.clazzType || ''}</td>
+                    <td>${c.secretVal || ''}</td>
+                    <td><button class="btn btn-sm btn-outline-primary select-course">选择</button></td>
+                `;
+                tr.querySelector('.select-course').addEventListener('click', () => {
+                    document.getElementById('grabClazzType').value = c.clazzType;
+                    document.getElementById('grabClazzId').value = c.clazzId;
+                    document.getElementById('grabSecretVal').value = c.secretVal;
+                    // 默认目标时间设为当前时间+10秒（演示用）
+                    const now = new Date();
+                    now.setSeconds(now.getSeconds() + 10);
+                    const year = now.getFullYear();
+                    const month = String(now.getMonth() + 1).padStart(2, '0');
+                    const day = String(now.getDate()).padStart(2, '0');
+                    const hour = String(now.getHours()).padStart(2, '0');
+                    const minute = String(now.getMinutes()).padStart(2, '0');
+                    const second = String(now.getSeconds()).padStart(2, '0');
+                    document.getElementById('targetTime').value = `${year}-${month}-${day}T${hour}:${minute}:${second}`;
+                });
+                tbody.appendChild(tr);
+            });
+        }
+
+        // 开始抢课
+        async function startGrab() {
+            const batchId = document.getElementById('batchIdSelect').value;
+            const clazzType = document.getElementById('grabClazzType').value;
+            const clazzId = document.getElementById('grabClazzId').value;
+            const secretVal = document.getElementById('grabSecretVal').value;
+            const targetTime = document.getElementById('targetTime').value.replace('T', ' ') + ':00';
+            if (!batchId || !clazzType || !clazzId || !secretVal) return alert('请先选择课程');
+
+            const resp = await fetch('/api/start_grab', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    batchId, clazzType, clazzId, secretVal, targetTime,
+                    offsetMs: serverTimeOffset
+                })
+            });
+            const data = await resp.json();
+            if (data.success) {
+                document.getElementById('stopGrabBtn').disabled = false;
+                document.getElementById('taskStatus').innerText = '⏳ 任务运行中...';
+            } else {
+                alert(data.error);
+            }
+        }
+
+        // 停止抢课
+        async function stopGrab() {
+            const resp = await fetch('/api/stop_grab', { method: 'POST' });
+            const data = await resp.json();
+            if (data.success) {
+                document.getElementById('stopGrabBtn').disabled = true;
+                document.getElementById('taskStatus').innerText = '⏹️ 已停止';
+            }
+        }
+
+        // 获取后端日志
+        let lastLogCount = 0; // 记录上次显示的后端日志条数
+        async function fetchLogs() {
+            const resp = await fetch('/api/logs');
+            const data = await resp.json();
+            const container = document.getElementById('logContainer');
+
+            // 如果后端日志条数减少（说明被清空了），则清空容器
+            if (data.logs.length < lastLogCount) {
+                container.innerHTML = '';
+                lastLogCount = 0;
+            }
+
+            // 只添加新增的日志条目
+            for (let i = lastLogCount; i < data.logs.length; i++) {
+                const line = data.logs[i];
+                const div = document.createElement('div');
+                div.textContent = line;
+                container.appendChild(div);
+            }
+            lastLogCount = data.logs.length;
+            container.scrollTop = container.scrollHeight;
+
+            // 更新按钮状态
+            document.getElementById('stopGrabBtn').disabled = !data.running;
+            document.getElementById('taskStatus').innerText = data.running ? '⏳ 任务运行中...' : '✅ 空闲';
+        }
+    </script>
+</body>
+
+</html>

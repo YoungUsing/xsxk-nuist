@@ -1,0 +1,436 @@
+import random
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from typing import Any, Callable, Optional
+from zoneinfo import ZoneInfo
+
+from nuist_xsxk_api import (
+    addClass,
+    findClassById,
+    getList,
+    getSelectedClasses,
+    getSRVTime,
+)
+
+
+ACTIVE_STATES = {
+    "waiting",
+    "preparing",
+    "submitting",
+    "retry_wait",
+    "submitted",
+}
+TERMINAL_STATES = {
+    "selected",
+    "unconfirmed",
+    "needs_confirmation",
+    "auth_expired",
+    "failed",
+    "cancelled",
+}
+CANCELABLE_STATES = {"waiting", "preparing", "retry_wait"}
+
+
+class ServerClock:
+    def __init__(
+        self,
+        time_getter: Callable[[], tuple[Optional[int], Optional[int]]] = getSRVTime,
+        wall_time: Callable[[], float] = time.time,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._time_getter = time_getter
+        self._wall_time = wall_time
+        self._monotonic = monotonic
+        self._lock = threading.Lock()
+        self._offset_ms: Optional[float] = None
+        self._last_success = 0.0
+        self._online_count: Optional[int] = None
+        self._uncertainty_ms: Optional[int] = None
+
+    def sync(self, force: bool = False) -> bool:
+        with self._lock:
+            if not force and self._last_success and self._monotonic() - self._last_success < 30:
+                return True
+            started = self._wall_time() * 1000
+            server_time, online_count = self._time_getter()
+            finished = self._wall_time() * 1000
+            if server_time is None:
+                return False
+            self._offset_ms = server_time - ((started + finished) / 2)
+            self._online_count = online_count
+            self._uncertainty_ms = int((finished - started) / 2)
+            self._last_success = self._monotonic()
+            return True
+
+    def ready(self) -> bool:
+        with self._lock:
+            return self._offset_ms is not None and self._monotonic() - self._last_success <= 120
+
+    def now_ms(self) -> Optional[int]:
+        with self._lock:
+            if self._offset_ms is None or self._monotonic() - self._last_success > 120:
+                return None
+            return int(self._wall_time() * 1000 + self._offset_ms)
+
+    def snapshot(self, force: bool = False) -> dict[str, Any]:
+        success = self.sync(force=force)
+        now = self.now_ms()
+        with self._lock:
+            return {
+                "success": success and now is not None,
+                "server_time": now,
+                "online_count": self._online_count,
+                "uncertainty_ms": self._uncertainty_ms,
+            }
+
+
+class QueueManager:
+    def __init__(
+        self,
+        submitter: Callable[..., dict[str, Any]] = addClass,
+        course_getter: Callable[..., Optional[dict[str, Any]]] = getList,
+        selected_getter: Callable[..., dict[str, Any]] = getSelectedClasses,
+        clock: Optional[ServerClock] = None,
+        random_uniform: Callable[[float, float], float] = random.uniform,
+        max_workers: int = 2,
+        autostart: bool = True,
+    ) -> None:
+        self._submitter = submitter
+        self._course_getter = course_getter
+        self._selected_getter = selected_getter
+        self.clock = clock or ServerClock()
+        self._random_uniform = random_uniform
+        self._autostart = autostart
+        self._condition = threading.Condition(threading.RLock())
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._running: set[str] = set()
+        self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="xsxk-job")
+        self._thread: Optional[threading.Thread] = None
+        self._stopping = False
+
+    @staticmethod
+    def _parse_start_time(value: str) -> int:
+        try:
+            parsed = datetime.strptime(value, "%Y-%m-%d %H:%M:%S").replace(
+                tzinfo=ZoneInfo("Asia/Shanghai")
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError("批次开始时间格式无效") from exc
+        return int(parsed.timestamp() * 1000)
+
+    def _ensure_started(self) -> None:
+        with self._condition:
+            if self._thread and self._thread.is_alive():
+                return
+            self._stopping = False
+            self._thread = threading.Thread(
+                target=self._run, name="xsxk-scheduler", daemon=True
+            )
+            self._thread.start()
+
+    def add_job(
+        self,
+        *,
+        owner: str,
+        auth_token: str,
+        batch_id: str,
+        batch_begin_time: str,
+        clazz_type: str,
+        clazz_id: str,
+        secret_val: str,
+        course_name: str,
+        teacher: str,
+        max_attempts: int,
+        min_interval_ms: int,
+        max_interval_ms: int,
+    ) -> dict[str, Any]:
+        start_time = self._parse_start_time(batch_begin_time)
+        with self._condition:
+            duplicate = next(
+                (
+                    job
+                    for job in self._jobs.values()
+                    if job["owner"] == owner
+                    and job["batchId"] == batch_id
+                    and job["clazzType"] == clazz_type
+                    and job["clazzId"] == clazz_id
+                    and job["status"] in ACTIVE_STATES
+                ),
+                None,
+            )
+            if duplicate:
+                raise ValueError("该教学班已有活跃任务")
+
+            now = int(time.time() * 1000)
+            job_id = uuid.uuid4().hex
+            self._jobs[job_id] = {
+                "id": job_id,
+                "owner": owner,
+                "auth_token": auth_token,
+                "secret_val": secret_val,
+                "batchId": batch_id,
+                "clazzType": clazz_type,
+                "clazzId": clazz_id,
+                "courseName": course_name,
+                "teacher": teacher,
+                "startTime": start_time,
+                "status": "waiting",
+                "attempts": 0,
+                "maxAttempts": max_attempts,
+                "minIntervalMs": min_interval_ms,
+                "maxIntervalMs": max_interval_ms,
+                "message": "等待批次开始",
+                "warning": None,
+                "prepared": False,
+                "nextAttemptAt": start_time,
+                "nextConfirmAt": None,
+                "confirmDeadline": None,
+                "cancel_requested": False,
+                "createdAt": now,
+                "updatedAt": now,
+                "submittedAt": None,
+                "confirmedAt": None,
+            }
+            result = self._public_job(self._jobs[job_id])
+            self._condition.notify_all()
+        if self._autostart:
+            self._ensure_started()
+        return result
+
+    @staticmethod
+    def _public_job(job: dict[str, Any]) -> dict[str, Any]:
+        allowed = (
+            "id",
+            "batchId",
+            "clazzType",
+            "clazzId",
+            "courseName",
+            "teacher",
+            "startTime",
+            "status",
+            "attempts",
+            "maxAttempts",
+            "minIntervalMs",
+            "maxIntervalMs",
+            "message",
+            "warning",
+            "createdAt",
+            "updatedAt",
+            "submittedAt",
+            "confirmedAt",
+        )
+        return {key: job.get(key) for key in allowed}
+
+    def list_jobs(self, owner: str) -> list[dict[str, Any]]:
+        with self._condition:
+            jobs = [self._public_job(job) for job in self._jobs.values() if job["owner"] == owner]
+        return sorted(jobs, key=lambda item: item["createdAt"])
+
+    def has_active_jobs(self, owner: str) -> bool:
+        with self._condition:
+            return any(
+                job["owner"] == owner and job["status"] in ACTIVE_STATES
+                for job in self._jobs.values()
+            )
+
+    def cancel_job(self, owner: str, job_id: str) -> bool:
+        with self._condition:
+            job = self._jobs.get(job_id)
+            if not job or job["owner"] != owner:
+                raise KeyError(job_id)
+            if job["status"] in CANCELABLE_STATES:
+                self._terminal_locked(job, "cancelled", "任务已取消")
+                self._condition.notify_all()
+                return True
+            if job["status"] == "submitting":
+                job["cancel_requested"] = True
+                job["message"] = "正在提交，等待校方响应"
+                job["updatedAt"] = int(time.time() * 1000)
+                return False
+            return False
+
+    def cancel_all(self, owner: str) -> int:
+        count = 0
+        with self._condition:
+            for job in self._jobs.values():
+                if job["owner"] != owner:
+                    continue
+                if job["status"] in CANCELABLE_STATES:
+                    self._terminal_locked(job, "cancelled", "任务已取消")
+                    count += 1
+                elif job["status"] == "submitting":
+                    job["cancel_requested"] = True
+            self._condition.notify_all()
+        return count
+
+    def clear_jobs(self, owner: str) -> dict[str, int]:
+        cancelled = self.cancel_all(owner)
+        removed = 0
+        with self._condition:
+            for job_id in list(self._jobs):
+                job = self._jobs[job_id]
+                if job["owner"] == owner and job["status"] in TERMINAL_STATES:
+                    del self._jobs[job_id]
+                    removed += 1
+        return {"cancelled": cancelled, "removed": removed}
+
+    def _terminal_locked(self, job: dict[str, Any], status: str, message: str) -> None:
+        job["status"] = status
+        job["message"] = message
+        job["updatedAt"] = int(time.time() * 1000)
+        job["auth_token"] = None
+        job["secret_val"] = None
+
+    def _dispatch(self, job: dict[str, Any], status: str, callback: Callable[[str], None]) -> None:
+        job_id = job["id"]
+        self._running.add(job_id)
+        job["status"] = status
+        job["updatedAt"] = int(time.time() * 1000)
+
+        def run() -> None:
+            try:
+                callback(job_id)
+            finally:
+                with self._condition:
+                    self._running.discard(job_id)
+                    self._condition.notify_all()
+
+        self._executor.submit(run)
+
+    def _run(self) -> None:
+        next_sync = 0.0
+        while True:
+            if time.monotonic() >= next_sync:
+                self.clock.sync(force=True)
+                next_sync = time.monotonic() + 30
+            with self._condition:
+                if self._stopping:
+                    return
+                server_now = self.clock.now_ms()
+                if server_now is None:
+                    self._condition.wait(timeout=1)
+                    continue
+                for job in list(self._jobs.values()):
+                    if job["id"] in self._running:
+                        continue
+                    status = job["status"]
+                    if status == "waiting" and not job["prepared"]:
+                        if server_now >= job["startTime"] - 2000:
+                            self._dispatch(job, "preparing", self._prepare_job)
+                    elif status == "waiting" and job["prepared"]:
+                        if server_now >= job["nextAttemptAt"]:
+                            self._dispatch(job, "submitting", self._submit_job)
+                    elif status == "retry_wait" and server_now >= job["nextAttemptAt"]:
+                        self._dispatch(job, "submitting", self._submit_job)
+                    elif status == "submitted" and server_now >= (job["nextConfirmAt"] or 0):
+                        self._dispatch(job, "submitted", self._confirm_job)
+                self._condition.wait(timeout=0.05)
+
+    def _prepare_job(self, job_id: str) -> None:
+        with self._condition:
+            job = self._jobs.get(job_id)
+            if not job or job["status"] != "preparing":
+                return
+            args = (
+                job["auth_token"],
+                job["batchId"],
+                job["clazzType"],
+                job["clazzId"],
+            )
+        result = self._course_getter(args[0], args[1], args[2], 1, 20, args[3])
+        match = findClassById(result, args[3]) if result else None
+        with self._condition:
+            job = self._jobs.get(job_id)
+            if not job or job["status"] != "preparing":
+                return
+            if match and match.get("secretVal"):
+                job["secret_val"] = match["secretVal"]
+                job["warning"] = None
+            else:
+                job["warning"] = "未能刷新教学班参数，使用预定时参数"
+            job["prepared"] = True
+            job["status"] = "waiting"
+            job["message"] = "等待提交"
+            job["nextAttemptAt"] = max(job["startTime"], self.clock.now_ms() or job["startTime"])
+            job["updatedAt"] = int(time.time() * 1000)
+
+    def _submit_job(self, job_id: str) -> None:
+        with self._condition:
+            job = self._jobs.get(job_id)
+            if not job or job["status"] != "submitting":
+                return
+            job["attempts"] += 1
+            job["message"] = f"第 {job['attempts']} 次提交"
+            args = (
+                job["auth_token"],
+                job["batchId"],
+                job["clazzType"],
+                job["clazzId"],
+                job["secret_val"],
+            )
+        result = self._submitter(*args)
+        with self._condition:
+            job = self._jobs.get(job_id)
+            if not job or job["status"] != "submitting":
+                return
+            message = result.get("message") or "提交失败"
+            if result.get("submitted"):
+                now = self.clock.now_ms() or int(time.time() * 1000)
+                job["status"] = "submitted"
+                job["message"] = message or "已提交校方队列"
+                job["submittedAt"] = int(time.time() * 1000)
+                job["nextConfirmAt"] = now
+                job["confirmDeadline"] = now + 30_000
+                job["secret_val"] = None
+            elif job.get("cancel_requested"):
+                self._terminal_locked(job, "cancelled", "任务已取消")
+            elif result.get("code") == 301:
+                self._terminal_locked(job, "needs_confirmation", message)
+            elif result.get("auth_expired"):
+                self._terminal_locked(job, "auth_expired", message)
+            elif result.get("retryable") and job["attempts"] < job["maxAttempts"]:
+                delay = int(
+                    self._random_uniform(job["minIntervalMs"], job["maxIntervalMs"])
+                )
+                job["status"] = "retry_wait"
+                job["message"] = message
+                job["nextAttemptAt"] = (self.clock.now_ms() or int(time.time() * 1000)) + delay
+                job["updatedAt"] = int(time.time() * 1000)
+            else:
+                self._terminal_locked(job, "failed", message)
+
+    def _confirm_job(self, job_id: str) -> None:
+        with self._condition:
+            job = self._jobs.get(job_id)
+            if not job or job["status"] != "submitted":
+                return
+            token, batch_id, clazz_id = job["auth_token"], job["batchId"], job["clazzId"]
+        result = self._selected_getter(token, batch_id)
+        with self._condition:
+            job = self._jobs.get(job_id)
+            if not job or job["status"] != "submitted":
+                return
+            if result.get("success") and findClassById(result.get("data"), clazz_id):
+                job["confirmedAt"] = int(time.time() * 1000)
+                self._terminal_locked(job, "selected", "已确认选中")
+                return
+            server_now = self.clock.now_ms() or int(time.time() * 1000)
+            if result.get("auth_expired"):
+                self._terminal_locked(job, "unconfirmed", "登录已失效，无法确认最终结果")
+            elif server_now >= (job["confirmDeadline"] or 0):
+                self._terminal_locked(job, "unconfirmed", "校方已接收，最终结果待确认")
+            else:
+                job["nextConfirmAt"] = server_now + 1000
+                job["message"] = "已提交，等待校方最终结果"
+                job["updatedAt"] = int(time.time() * 1000)
+
+    def shutdown(self, wait: bool = True) -> None:
+        with self._condition:
+            self._stopping = True
+            self._condition.notify_all()
+        if self._thread and wait:
+            self._thread.join(timeout=2)
+        self._executor.shutdown(wait=wait, cancel_futures=True)

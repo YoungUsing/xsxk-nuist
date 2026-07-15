@@ -1,164 +1,393 @@
-import base64
-import json
-import re
-import time
-from flask import Flask, render_template, request, jsonify, session
+import os
+import secrets
+import threading
+from typing import Any, Optional
+
+from flask import Flask, jsonify, render_template, request, session
+
+from captcha import solve_captcha
 from nuist_xsxk_api import (
+    SUPPORTED_TEACHING_CLASS_TYPES,
+    addClass,
     getCaptcha,
+    getList,
+    getTeachingClassTypes,
     login,
     refreshBatchList,
-    getList,
-    addClass,
-    getSRVTime,   # 时间获取函数
 )
+from queue_manager import QueueManager
+
 
 app = Flask(__name__)
-app.secret_key = 'your-secret-key-change-in-production'
+app.secret_key = os.environ.get("XSXK_SECRET_KEY") or secrets.token_hex(32)
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+)
 
-def extract_token_from_login_data(login_data):
-    return login_data.get('token')
+queue_manager = QueueManager()
+_auth_contexts: dict[str, dict[str, Any]] = {}
+_auth_lock = threading.RLock()
 
-@app.route('/')
-def index():
-    return render_template('index.html')
 
-# ---------- 获取服务器时间（含在线人数）----------
-@app.route('/api/server_time', methods=['GET'])
-def api_server_time():
+def _json_object() -> Optional[dict[str, Any]]:
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else None
+
+
+def _auth_context() -> Optional[dict[str, Any]]:
+    sid = session.get("sid")
+    if not isinstance(sid, str):
+        return None
+    with _auth_lock:
+        return _auth_contexts.get(sid)
+
+
+def _set_auth_context(token: str, student: dict[str, Any]) -> dict[str, Any]:
+    sid = secrets.token_urlsafe(24)
+    context = {"token": token, "student": _student_view(student), "categories": {}}
+    with _auth_lock:
+        previous = session.get("sid")
+        if isinstance(previous, str):
+            _auth_contexts.pop(previous, None)
+        _auth_contexts[sid] = context
+    session["sid"] = sid
+    return context
+
+
+def _clear_auth_context() -> None:
+    sid = session.get("sid")
+    if isinstance(sid, str):
+        with _auth_lock:
+            _auth_contexts.pop(sid, None)
+    session.clear()
+
+
+def _student_view(student: Any) -> dict[str, Any]:
+    if not isinstance(student, dict):
+        return {}
+    fields = ("XM", "XH", "YXMC", "ZYMC", "schoolClassName", "ZXF", "YXXF")
+    result = {field: student.get(field) for field in fields}
+    batches = []
+    for batch in student.get("electiveBatchList") or []:
+        if not isinstance(batch, dict):
+            continue
+        batches.append(
+            {
+                key: batch.get(key)
+                for key in (
+                    "code",
+                    "name",
+                    "canSelect",
+                    "noSelectReason",
+                    "beginTime",
+                    "endTime",
+                    "schoolTermName",
+                    "typeCode",
+                    "typeName",
+                )
+            }
+        )
+    result["electiveBatchList"] = batches
+    return result
+
+
+def _owner(context: dict[str, Any]) -> Optional[str]:
+    owner = (context.get("student") or {}).get("XH")
+    return owner if isinstance(owner, str) and owner else None
+
+
+def _require_auth():
+    context = _auth_context()
+    if not context or not _owner(context):
+        return None, (jsonify({"success": False, "error": "未登录"}), 401)
+    return context, None
+
+
+def _find_batch(context: dict[str, Any], batch_id: str) -> Optional[dict[str, Any]]:
+    return next(
+        (
+            batch
+            for batch in (context.get("student") or {}).get("electiveBatchList", [])
+            if batch.get("code") == batch_id
+        ),
+        None,
+    )
+
+
+def _valid_int(value: Any, minimum: int, maximum: int) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
     try:
-        ts, online = getSRVTime()
-        if ts is None:
-            return jsonify({'success': False, 'error': '获取时间失败'}), 500
-        # 返回服务器时间戳（毫秒）和在线人数
-        return jsonify({
-            'success': True,
-            'server_time': ts,
-            'online_count': online,
-            'local_time': int(time.time() * 1000)   # 本地毫秒时间，用于前端计算偏移
-        })
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if minimum <= parsed <= maximum else None
 
-# ---------- 验证码 ----------
-@app.route('/api/captcha', methods=['POST'])
+
+@app.route("/")
+def index():
+    return render_template("index.html")
+
+
+@app.route("/api/server_time", methods=["GET"])
+def api_server_time():
+    snapshot = queue_manager.clock.snapshot(force=True)
+    if not snapshot["success"]:
+        return jsonify({"success": False, "error": "获取服务器时间失败"}), 502
+    return jsonify(snapshot)
+
+
+@app.route("/api/captcha", methods=["POST"])
 def api_captcha():
     try:
-        captcha_b64, uuid = getCaptcha()
-        session['captcha_uuid'] = uuid
-        return jsonify({'success': True, 'captcha': captcha_b64, 'uuid': uuid})
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        captcha_data, uuid = getCaptcha()
+        session["captcha_uuid"] = uuid
+        recognized = solve_captcha(captcha_data)
+        return jsonify(
+            {
+                "success": True,
+                "captcha": captcha_data,
+                "recognized": recognized,
+            }
+        )
+    except Exception as exc:
+        return jsonify({"success": False, "error": str(exc)}), 502
 
-# ---------- 登录 ----------
-@app.route('/api/login', methods=['POST'])
+
+@app.route("/api/login", methods=["POST"])
 def api_login():
-    data = request.json
-    loginname = data.get('loginname')
-    password = data.get('password')
-    captcha = data.get('captcha')
-    uuid = data.get('uuid')
-
-    if not all([loginname, password, captcha, uuid]):
-        return jsonify({'success': False, 'error': '缺少必要参数'}), 400
-
+    data = _json_object()
+    if data is None:
+        return jsonify({"success": False, "error": "请求体必须是 JSON 对象"}), 400
+    loginname = data.get("loginname")
+    password = data.get("password")
+    captcha_text = data.get("captcha")
+    captcha_uuid = session.get("captcha_uuid")
+    if not all(
+        isinstance(value, str) and value.strip()
+        for value in (loginname, password, captcha_text, captcha_uuid)
+    ):
+        return jsonify({"success": False, "error": "登录参数不完整"}), 400
     try:
-        login_result = login(loginname, password, captcha, uuid)
-        token = extract_token_from_login_data(login_result)
-        session['auth_token'] = token
-        session['student'] = login_result.get('student')
-        return jsonify({'success': True, 'data': login_result})
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        login_result = login(loginname.strip(), password, captcha_text.strip(), captcha_uuid)
+        token = login_result.get("token")
+        student = login_result.get("student")
+        if not isinstance(token, str) or not isinstance(student, dict):
+            raise ValueError("登录响应缺少令牌或学生信息")
+        context = _set_auth_context(token, student)
+        session.pop("captcha_uuid", None)
+        return jsonify(
+            {"success": True, "data": {"student": context["student"]}}
+        )
+    except Exception as exc:
+        message = str(exc)
+        captcha_error = "验证码" in message
+        return (
+            jsonify(
+                {
+                    "success": False,
+                    "error": message,
+                    "captcha_error": captcha_error,
+                }
+            ),
+            401,
+        )
 
-# ---------- 刷新批次 ----------
-@app.route('/api/refresh_batch', methods=['POST'])
-def api_refresh_batch():
-    token = session.get('auth_token')
-    if not token:
-        return jsonify({'success': False, 'error': '未登录'}), 401
 
-    data = request.json
-    batch_id = data.get('batchId')
-    if not batch_id:
-        return jsonify({'success': False, 'error': '缺少 batchId'}), 400
-
-    result = refreshBatchList(token, batch_id)
-    if result.get('success'):
-        if 'data' in result and 'student' in result['data']:
-            session['student'] = result['data']['student']
-        return jsonify(result)
-    else:
-        return jsonify(result), 500
-
-# ---------- 获取课程列表（支持多种教学班类型）----------
-@app.route('/api/courses', methods=['POST'])
-def api_courses():
-    token = session.get('auth_token')
-    if not token:
-        return jsonify({'success': False, 'error': '未登录'}), 401
-
-    data = request.json
-    batch_id = data.get('batchId')
-    teaching_class_type = data.get('teachingClassType', 'XGKC')
-    page_size = data.get('pageSize', 100)
-
-    if not batch_id:
-        return jsonify({'success': False, 'error': '缺少 batchId'}), 400
-
-    try:
-        courses = getList(token, batch_id, teaching_class_type, page_size)
-        if courses is None:
-            return jsonify({'success': False, 'error': '请求课程列表失败'}), 500
-        return jsonify({'success': True, 'data': courses})
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-# ---------- 选课 ----------
-@app.route('/api/add_course', methods=['POST'])
-def api_add_course():
-    token = session.get('auth_token')
-    if not token:
-        return jsonify({'success': False, 'error': '未登录'}), 401
-
-    data = request.json
-    batch_id = data.get('batchId')
-    clazz_type = data.get('clazzType')
-    clazz_id = data.get('clazzId')
-    secret_val = data.get('secretVal')
-
-    if not all([batch_id, clazz_type, clazz_id, secret_val]):
-        return jsonify({'success': False, 'error': '缺少必要参数'}), 400
-
-    try:
-        resp = addClass(token, batch_id, clazz_type, clazz_id, secret_val)
-        if resp is None:
-            return jsonify({'success': False, 'error': '请求失败'}), 500
-        try:
-            result = resp.json()
-            return jsonify({'success': resp.status_code == 200, 'data': result})
-        except:
-            return jsonify({'success': False, 'error': resp.text}), resp.status_code
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-# ---------- 状态 ----------
-@app.route('/api/status', methods=['GET'])
+@app.route("/api/status", methods=["GET"])
 def api_status():
-    token = session.get('auth_token')
-    student = session.get('student')
-    if token and student:
-        return jsonify({
-            'logged_in': True,
-            'student': student,
-            'token_preview': token[:20] + '...'
-        })
-    else:
-        return jsonify({'logged_in': False})
+    context = _auth_context()
+    if not context or not _owner(context):
+        return jsonify({"logged_in": False})
+    return jsonify({"logged_in": True, "student": context["student"]})
 
-@app.route('/api/logout', methods=['POST'])
+
+@app.route("/api/refresh_batch", methods=["POST"])
+def api_refresh_batch():
+    context, error = _require_auth()
+    if error:
+        return error
+    data = _json_object()
+    if data is None:
+        return jsonify({"success": False, "error": "请求体必须是 JSON 对象"}), 400
+    batch_id = data.get("batchId")
+    if not isinstance(batch_id, str) or not batch_id:
+        return jsonify({"success": False, "error": "缺少 batchId"}), 400
+    if not _find_batch(context, batch_id):
+        return jsonify({"success": False, "error": "批次不存在"}), 400
+
+    result = refreshBatchList(context["token"], batch_id)
+    if not result.get("success"):
+        return jsonify(result), 502
+    try:
+        categories = getTeachingClassTypes(context["token"], batch_id)
+    except Exception as exc:
+        return (
+            jsonify({"success": False, "error": str(exc), "teachingClassTypes": []}),
+            502,
+        )
+
+    student = (result.get("data") or {}).get("student")
+    if isinstance(student, dict):
+        context["student"] = _student_view(student)
+    context["categories"][batch_id] = categories
+    response_data = result.get("data") or {}
+    response_data["student"] = context["student"]
+    response_data["teachingClassTypes"] = categories
+    return jsonify({"success": True, "data": response_data})
+
+
+@app.route("/api/courses", methods=["POST"])
+def api_courses():
+    context, error = _require_auth()
+    if error:
+        return error
+    data = _json_object()
+    if data is None:
+        return jsonify({"success": False, "error": "请求体必须是 JSON 对象"}), 400
+    batch_id = data.get("batchId")
+    class_type = data.get("teachingClassType")
+    page_number = _valid_int(data.get("pageNumber", 1), 1, 100_000)
+    page_size = _valid_int(data.get("pageSize", 50), 1, 100)
+    if not isinstance(batch_id, str) or not _find_batch(context, batch_id):
+        return jsonify({"success": False, "error": "批次不存在"}), 400
+    allowed = {
+        item["teachingClassType"] for item in context["categories"].get(batch_id, [])
+    }
+    if class_type not in allowed:
+        return jsonify({"success": False, "error": "课程类别不可用"}), 400
+    if page_number is None or page_size is None:
+        return jsonify({"success": False, "error": "分页参数无效"}), 400
+
+    courses = getList(context["token"], batch_id, class_type, page_number, page_size)
+    if courses is None:
+        return jsonify({"success": False, "error": "请求课程列表失败"}), 502
+    if courses.get("code") != 200:
+        return (
+            jsonify({"success": False, "error": courses.get("msg") or "课程列表请求失败"}),
+            502,
+        )
+    return jsonify({"success": True, "data": courses})
+
+
+@app.route("/api/add_course", methods=["POST"])
+def api_add_course():
+    context, error = _require_auth()
+    if error:
+        return error
+    data = _json_object()
+    if data is None:
+        return jsonify({"success": False, "error": "请求体必须是 JSON 对象"}), 400
+    values = [data.get(key) for key in ("batchId", "clazzType", "clazzId", "secretVal")]
+    if not all(isinstance(value, str) and value for value in values):
+        return jsonify({"success": False, "error": "选课参数不完整"}), 400
+    result = addClass(context["token"], *values)
+    status = 200 if result.get("submitted") else 409
+    return jsonify(result), status
+
+
+@app.route("/api/queue", methods=["GET", "POST"])
+def api_queue():
+    context, error = _require_auth()
+    if error:
+        return error
+    owner = _owner(context)
+    if request.method == "GET":
+        return jsonify({"success": True, "jobs": queue_manager.list_jobs(owner)})
+
+    data = _json_object()
+    if data is None:
+        return jsonify({"success": False, "error": "请求体必须是 JSON 对象"}), 400
+    batch_id = data.get("batchId")
+    clazz_type = data.get("clazzType")
+    clazz_id = data.get("clazzId")
+    secret_val = data.get("secretVal")
+    course_name = data.get("courseName", "未知课程")
+    teacher = data.get("teacher", "未知教师")
+    max_attempts = _valid_int(data.get("maxAttempts", 10), 1, 10)
+    min_interval = _valid_int(data.get("minIntervalMs", 10), 10, 500)
+    max_interval = _valid_int(data.get("maxIntervalMs", 500), 10, 500)
+    batch = _find_batch(context, batch_id) if isinstance(batch_id, str) else None
+    allowed = {
+        item["teachingClassType"]
+        for item in context["categories"].get(batch_id, [])
+    }
+    if not batch or not batch.get("beginTime"):
+        return jsonify({"success": False, "error": "批次不存在或缺少开始时间"}), 400
+    if clazz_type not in allowed or clazz_type not in SUPPORTED_TEACHING_CLASS_TYPES:
+        return jsonify({"success": False, "error": "课程类别不可用"}), 400
+    if not all(isinstance(value, str) and value for value in (clazz_id, secret_val)):
+        return jsonify({"success": False, "error": "教学班参数不完整"}), 400
+    if not all(isinstance(value, str) and len(value) <= 200 for value in (course_name, teacher)):
+        return jsonify({"success": False, "error": "课程显示信息无效"}), 400
+    if None in (max_attempts, min_interval, max_interval) or min_interval > max_interval:
+        return jsonify({"success": False, "error": "重试参数无效"}), 400
+    try:
+        job = queue_manager.add_job(
+            owner=owner,
+            auth_token=context["token"],
+            batch_id=batch_id,
+            batch_begin_time=batch["beginTime"],
+            clazz_type=clazz_type,
+            clazz_id=clazz_id,
+            secret_val=secret_val,
+            course_name=course_name,
+            teacher=teacher,
+            max_attempts=max_attempts,
+            min_interval_ms=min_interval,
+            max_interval_ms=max_interval,
+        )
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 409
+    return jsonify({"success": True, "job": job}), 201
+
+
+@app.route("/api/queue/<job_id>", methods=["DELETE"])
+def api_queue_delete(job_id: str):
+    context, error = _require_auth()
+    if error:
+        return error
+    try:
+        cancelled = queue_manager.cancel_job(_owner(context), job_id)
+    except KeyError:
+        return jsonify({"success": False, "error": "任务不存在"}), 404
+    return jsonify({"success": True, "cancelled": cancelled})
+
+
+@app.route("/api/queue/clear", methods=["POST"])
+def api_queue_clear():
+    context, error = _require_auth()
+    if error:
+        return error
+    return jsonify({"success": True, **queue_manager.clear_jobs(_owner(context))})
+
+
+@app.route("/api/logout", methods=["POST"])
 def api_logout():
-    session.clear()
-    return jsonify({'success': True})
+    context = _auth_context()
+    if not context:
+        session.clear()
+        return jsonify({"success": True})
+    owner = _owner(context)
+    data = _json_object() or {}
+    action = data.get("queueAction")
+    if queue_manager.has_active_jobs(owner) and action not in {"cancel", "keep"}:
+        return (
+            jsonify({"success": False, "requires_queue_action": True}),
+            409,
+        )
+    cancelled = queue_manager.cancel_all(owner) if action == "cancel" else 0
+    _clear_auth_context()
+    return jsonify({"success": True, "cancelled": cancelled})
 
-if __name__ == '__main__':
-    app.run(debug=True, port=5000)
+
+if __name__ == "__main__":
+    from waitress import serve
+
+    serve(
+        app,
+        host=os.environ.get("FLASK_HOST", "127.0.0.1"),
+        port=int(os.environ.get("FLASK_PORT", "5000")),
+        threads=int(os.environ.get("WAITRESS_THREADS", "4")),
+    )

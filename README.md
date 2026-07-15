@@ -1,9 +1,41 @@
-# xsxk-nuist:抢课（？）
-### APIs (nuist_xsxk_api.py)
-1. 时间同步 `getSRVTime()`
--  返回 `current_time`（服务器时间戳）, `online_count`（在线人数）。
-2. 获取图形验证码 `getCaptcha()`
-- 返回 `captcha`（Base64编码的验证码图像）, `uuid`（验证码UUID）。
-3. 登录 `login(loginname, password, captcha, uuid)`
+# xsxk-nuist
 
-4. 刷新轮次与获取轮次信息 `refreshBatchList(auth_token, batch_id)`
+南信大选课系统的本地 Web UI，支持自动识别验证码、动态课程类别、课程分页和进程内定时任务。
+
+## 运行
+
+```powershell
+uv sync --frozen
+uv run python main.py
+```
+
+默认由 Waitress WSGI 服务器监听 `http://127.0.0.1:5000`。可通过 `FLASK_HOST`、`FLASK_PORT` 和 `WAITRESS_THREADS` 调整监听地址、端口和线程数。长期运行前建议设置随机且稳定的 `XSXK_SECRET_KEY`。
+
+## 定时任务
+
+任务由 Flask 进程执行，因此刷新或关闭页面不会取消任务。关闭或重启 Flask 会清空全部任务，登录令牌和教学班安全参数不会写入磁盘。
+
+校方接受选课请求后，任务状态先变为“已提交”；只有在已选课程列表中确认对应教学班后才显示“已选中”。
+
+## 真实联调
+
+在被 Git 忽略的 `.env` 中设置：
+
+```dotenv
+username=学号
+pwd=密码
+```
+
+运行：
+
+```powershell
+uv run python scripts/live_smoke.py
+```
+
+脚本不会输出账号、密码、令牌或学生信息。它只读取时间、批次、类别和课程，并使用固定无效教学班参数验证失败响应，不会提交真实课程。
+
+## 测试
+
+```powershell
+uv run python -m unittest discover -s tests -v
+```

@@ -20,14 +20,7 @@ if __name__ == "__main__":
     # 调用函数
     result = nuist_xsxk_api.addClass(auth_token,batch_id,course_type,course_id,secret_value)
     
-    # 处理响应
-    if result is not None:
-        print(f"状态码: {result.status_code}")
-        print(f"响应内容: {result.text}")
-        
-        # 如果是JSON响应，可以这样解析
-        try:
-            json_response = result.json()
-            print(f"JSON响应: {json_response}")
-        except:
-            pass
+    # code == 200 仅表示请求已进入校方队列，不代表最终选中。
+    print(f"已提交: {result['submitted']}")
+    print(f"业务码: {result['code']}")
+    print(f"消息: {result['message']}")

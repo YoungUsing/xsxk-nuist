@@ -208,3 +208,6 @@ __marimo__/
 
 # Private source data
 .private
+
+# runtime logs directory
+logs/

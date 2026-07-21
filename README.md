@@ -11,6 +11,33 @@ uv run python main.py
 
 默认由 Waitress WSGI 服务器监听 `http://127.0.0.1:5000`。可通过 `FLASK_HOST`、`FLASK_PORT` 和 `WAITRESS_THREADS` 调整监听地址、端口和线程数。长期运行前建议设置随机且稳定的 `XSXK_SECRET_KEY`。
 
+## 日志（模拟选课 / 联调）
+
+启动后默认输出到终端：
+
+```powershell
+uv run python main.py
+```
+
+常用环境变量：
+
+| 变量 | 默认 | 说明 |
+|------|------|------|
+| `XSXK_LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARNING` |
+| `XSXK_LOG_FILE` | 空 | 若设置则额外写入该文件（UTF-8） |
+| `XSXK_ACCESS_LOG` | `1` | `0` 关闭 HTTP 访问日志 |
+
+示例（模拟选课建议落盘）：
+
+```powershell
+$env:XSXK_LOG_LEVEL="INFO"
+$env:XSXK_LOG_FILE="logs/mock-select.log"
+New-Item -ItemType Directory -Force logs | Out-Null
+uv run python main.py
+```
+
+日志会记录：启动参数、登录/Token 登录、选课/退选结果、队列创建与提交、任务终态。令牌只打印前后各 4 位，不会输出密码或完整 token。轮询类 GET（`/api/queue`、`/api/status`、`/api/server_time`）在 2xx 时默认不写访问日志，避免刷屏。
+
 ## Token 登录
 
 登录卡片可切换到「Token」模式：粘贴校方 `Authorization` 令牌即可跳过验证码恢复会话（类似 airline233 的 `--skip-login`）。

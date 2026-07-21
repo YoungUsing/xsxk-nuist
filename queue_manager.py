@@ -1,3 +1,4 @@
+import logging
 import random
 import threading
 import time
@@ -34,6 +35,8 @@ TERMINAL_STATES = {
     "cancelled",
 }
 CANCELABLE_STATES = {"waiting", "preparing", "retry_wait"}
+
+logger = logging.getLogger("xsxk.queue")
 
 
 class ServerClock:
@@ -208,6 +211,15 @@ class QueueManager:
             }
             result = self._public_job(self._jobs[job_id])
             self._condition.notify_all()
+        logger.info(
+            "job created id=%s xh=%s course=%s clazz=%s start=%s attempts=%s",
+            result["id"],
+            owner,
+            course_name,
+            clazz_id,
+            batch_begin_time,
+            max_attempts,
+        )
         if self._autostart:
             self._ensure_started()
         return result
@@ -299,6 +311,8 @@ class QueueManager:
                 job["updatedAt"] = int(time.time() * 1000)
                 updated += 1
             self._condition.notify_all()
+        if updated:
+            logger.info("jobs rebound xh=%s count=%s token=%s", owner, updated, bool(auth_token))
         return updated
 
     def clear_jobs(self, owner: str) -> dict[str, int]:
@@ -318,12 +332,31 @@ class QueueManager:
         job["updatedAt"] = int(time.time() * 1000)
         job["auth_token"] = None
         job["secret_val"] = None
+        logger.info(
+            "job terminal id=%s xh=%s status=%s course=%s clazz=%s attempts=%s msg=%s",
+            job.get("id"),
+            job.get("owner"),
+            status,
+            job.get("courseName"),
+            job.get("clazzId"),
+            job.get("attempts"),
+            message,
+        )
 
     def _dispatch(self, job: dict[str, Any], status: str, callback: Callable[[str], None]) -> None:
         job_id = job["id"]
         self._running.add(job_id)
         job["status"] = status
         job["updatedAt"] = int(time.time() * 1000)
+        logger.info(
+            "job dispatch id=%s xh=%s status=%s course=%s clazz=%s attempt=%s",
+            job_id,
+            job.get("owner"),
+            status,
+            job.get("courseName"),
+            job.get("clazzId"),
+            job.get("attempts"),
+        )
 
         def run() -> None:
             try:
@@ -426,6 +459,17 @@ class QueueManager:
             if not job or job["status"] != "submitting":
                 return
             message = result.get("message") or "提交失败"
+            logger.info(
+                "job submit result id=%s xh=%s attempt=%s submitted=%s retryable=%s auth_expired=%s code=%s msg=%s",
+                job.get("id"),
+                job.get("owner"),
+                job.get("attempts"),
+                result.get("submitted"),
+                result.get("retryable"),
+                result.get("auth_expired"),
+                result.get("code"),
+                message,
+            )
             if result.get("submitted"):
                 now = self.clock.now_ms() or int(time.time() * 1000)
                 job["status"] = "submitted"
@@ -464,6 +508,12 @@ class QueueManager:
                 return
             if result.get("success") and findClassById(result.get("data"), clazz_id):
                 job["confirmedAt"] = int(time.time() * 1000)
+                logger.info(
+                    "job confirmed id=%s xh=%s clazz=%s",
+                    job.get("id"),
+                    job.get("owner"),
+                    clazz_id,
+                )
                 self._terminal_locked(job, "selected", "已确认选中")
                 return
             server_now = self.clock.now_ms() or int(time.time() * 1000)

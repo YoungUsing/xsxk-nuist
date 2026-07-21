@@ -1,3 +1,4 @@
+import logging
 import os
 import secrets
 import threading
@@ -6,6 +7,7 @@ from typing import Any, Optional
 from flask import Flask, jsonify, render_template, request, session
 
 from captcha import solve_captcha
+from logging_config import redact, setup_logging, should_log_access
 from nuist_xsxk_api import (
     SUPPORTED_TEACHING_CLASS_TYPES,
     XsxkTransport,
@@ -30,6 +32,7 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",
 )
 
+logger = logging.getLogger("xsxk.app")
 queue_manager = QueueManager()
 _auth_contexts: dict[str, dict[str, Any]] = {}
 _auth_lock = threading.RLock()
@@ -174,6 +177,29 @@ def _valid_int(value: Any, minimum: int, maximum: int) -> Optional[int]:
     return parsed if minimum <= parsed <= maximum else None
 
 
+@app.after_request
+def _log_request(response):
+    try:
+        path = request.path or ""
+        method = request.method or ""
+        status = response.status_code
+        if should_log_access(method, path, status):
+            owner = "-"
+            context = _auth_context()
+            if context:
+                owner = _owner(context) or "-"
+            logger.info(
+                "http %s %s -> %s owner=%s",
+                method,
+                path,
+                status,
+                owner,
+            )
+    except Exception:
+        logger.exception("access log failed")
+    return response
+
+
 @app.route("/")
 def index():
     return render_template("index.html")
@@ -250,6 +276,11 @@ def api_login():
         context = _set_auth_context(auth_token, student, transport=transport)
         session.pop("captcha_uuid", None)
         session.pop("pending_use_vpn", None)
+        logger.info(
+            "login ok xh=%s vpn=%s mode=password",
+            context["student"].get("XH"),
+            use_vpn,
+        )
         return jsonify(
             {
                 "success": True,
@@ -261,6 +292,7 @@ def api_login():
     except Exception as exc:
         message = str(exc)
         captcha_error = "验证码" in message
+        logger.warning("login failed mode=password vpn=%s err=%s", use_vpn, message)
         return (
             jsonify(
                 {
@@ -322,6 +354,12 @@ def api_login_token():
         context = _set_auth_context(school_token, student, transport=transport)
         session.pop("captcha_uuid", None)
         session.pop("pending_use_vpn", None)
+        logger.info(
+            "login ok xh=%s vpn=%s mode=token token=%s",
+            context["student"].get("XH"),
+            use_vpn,
+            redact(school_token),
+        )
         return jsonify(
             {
                 "success": True,
@@ -331,6 +369,7 @@ def api_login_token():
             }
         )
     except Exception as exc:
+        logger.warning("login failed mode=token vpn=%s err=%s", use_vpn, exc)
         return jsonify({"success": False, "error": str(exc)}), 401
     finally:
         reset_transport(token)
@@ -435,6 +474,16 @@ def api_add_course():
         return jsonify({"success": False, "error": "选课参数不完整"}), 400
     result = _call_with_context(context, addClass, context["token"], *values)
     status = 200 if result.get("submitted") else 409
+    logger.info(
+        "add_course xh=%s batch=%s type=%s clazz=%s submitted=%s code=%s msg=%s",
+        _owner(context),
+        values[0],
+        values[1],
+        values[2],
+        result.get("submitted"),
+        result.get("code"),
+        result.get("message"),
+    )
     return jsonify(result), status
 
 
@@ -471,6 +520,16 @@ def api_delete_course():
         context, deleteClass, context["token"], batch_id, class_type, clazz_id, secret_val
     )
     status = 200 if result.get("submitted") else 409
+    logger.info(
+        "delete_course xh=%s batch=%s type=%s clazz=%s submitted=%s code=%s msg=%s",
+        _owner(context),
+        batch_id,
+        class_type,
+        clazz_id,
+        result.get("submitted"),
+        result.get("code"),
+        result.get("message"),
+    )
     return jsonify(result), status
 
 
@@ -527,7 +586,25 @@ def api_queue():
             transport=context.get("transport"),
         )
     except ValueError as exc:
+        logger.warning(
+            "queue create rejected xh=%s clazz=%s err=%s",
+            owner,
+            clazz_id,
+            exc,
+        )
         return jsonify({"success": False, "error": str(exc)}), 409
+    logger.info(
+        "queue create xh=%s job=%s course=%s clazz=%s start=%s attempts=%s interval=%s-%sms vpn=%s",
+        owner,
+        job.get("id"),
+        course_name,
+        clazz_id,
+        batch.get("beginTime"),
+        max_attempts,
+        min_interval,
+        max_interval,
+        bool(context.get("use_vpn")),
+    )
     return jsonify({"success": True, "job": job}), 201
 
 
@@ -608,6 +685,12 @@ def api_switch_transport():
             updated_jobs = queue_manager.rebind_transport(
                 owner, transport, auth_token=auth_token
             )
+        logger.info(
+            "switch transport xh=%s vpn=%s jobs=%s",
+            owner,
+            use_vpn,
+            updated_jobs,
+        )
         return jsonify(
             {
                 "success": True,
@@ -618,6 +701,7 @@ def api_switch_transport():
             }
         )
     except Exception as exc:
+        logger.warning("switch transport failed xh=%s vpn=%s err=%s", loginname, use_vpn, exc)
         return jsonify({"success": False, "error": str(exc)}), 502
     finally:
         reset_transport(token)
@@ -638,6 +722,7 @@ def api_logout():
             409,
         )
     cancelled = queue_manager.cancel_all(owner) if action == "cancel" else 0
+    logger.info("logout xh=%s action=%s cancelled=%s", owner, action, cancelled)
     _clear_auth_context()
     return jsonify({"success": True, "cancelled": cancelled})
 
@@ -645,9 +730,16 @@ def api_logout():
 if __name__ == "__main__":
     from waitress import serve
 
-    serve(
-        app,
-        host=os.environ.get("FLASK_HOST", "127.0.0.1"),
-        port=int(os.environ.get("FLASK_PORT", "5000")),
-        threads=int(os.environ.get("WAITRESS_THREADS", "4")),
+    setup_logging()
+    host = os.environ.get("FLASK_HOST", "127.0.0.1")
+    port = int(os.environ.get("FLASK_PORT", "5000"))
+    threads = int(os.environ.get("WAITRESS_THREADS", "4"))
+    logger.info(
+        "starting xsxk-nuist host=%s port=%s threads=%s access_log=%s log_file=%s",
+        host,
+        port,
+        threads,
+        os.environ.get("XSXK_ACCESS_LOG", "1"),
+        os.environ.get("XSXK_LOG_FILE") or "-",
     )
+    serve(app, host=host, port=port, threads=threads)

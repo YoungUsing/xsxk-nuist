@@ -31,6 +31,7 @@ MANIFEST
 #  before PyInstaller builds the exe, so as to inject date/other infos into it.
 *.manifest
 *.spec
+!xsxk-nuist.spec
 
 # Installer logs
 pip-log.txt
@@ -211,4 +212,5 @@ __marimo__/
 
 # runtime logs directory
 logs/
-*.spec.bak
+*.spec
+!xsxk-nuist.spec.bak

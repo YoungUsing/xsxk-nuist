@@ -47,10 +47,6 @@ jobs:
             os_tag: macos
             arch_tag: arm64
             artifact: xsxk-nuist-macos-arm64
-          - os: macos-13
-            os_tag: macos
-            arch_tag: x64
-            artifact: xsxk-nuist-macos-x64
           - os: ubuntu-22.04
             os_tag: linux
             arch_tag: x64
@@ -115,7 +111,7 @@ jobs:
           find release-assets -type f -print
           find release-assets -type f -exec cp {} dist/release/ \;
           ls -lah dist/release
-          chmod +x dist/release/xsxk-nuist-linux-x64 dist/release/xsxk-nuist-macos-arm64 dist/release/xsxk-nuist-macos-x64 || true
+          chmod +x dist/release/xsxk-nuist-linux-x64 dist/release/xsxk-nuist-macos-arm64 || true
 
       - name: Resolve tag
         id: meta
@@ -135,7 +131,6 @@ jobs:
           files: |
             dist/release/xsxk-nuist-windows-x64.exe
             dist/release/xsxk-nuist-macos-arm64
-            dist/release/xsxk-nuist-macos-x64
             dist/release/xsxk-nuist-linux-x64
           fail_on_unmatched_files: true
         env:

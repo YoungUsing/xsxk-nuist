@@ -652,7 +652,7 @@ def api_queue():
         10,
         5000,
     )
-    first_offset = _valid_int(data.get("firstOffsetMs", data.get("first_offset_ms", 0)), 0, 60_000)
+    first_offset = _valid_int(data.get("firstOffsetMs", data.get("first_offset_ms", 0)), -60_000, 60_000)
     batch = _find_batch(context, batch_id) if isinstance(batch_id, str) else None
     allowed = {
         item["teachingClassType"]
@@ -667,7 +667,7 @@ def api_queue():
     if not all(isinstance(value, str) and len(value) <= 200 for value in (course_name, teacher)):
         return jsonify({"success": False, "error": "课程显示信息无效"}), 400
     if first_offset is None:
-        return jsonify({"success": False, "error": "首请求偏移无效（0-60000 ms）"}), 400
+        return jsonify({"success": False, "error": "首请求偏移无效（-60000~60000 ms）"}), 400
     if None in (max_attempts, min_interval, max_interval):
         return jsonify({"success": False, "error": "重试参数无效"}), 400
     if interval_mode == "fixed":

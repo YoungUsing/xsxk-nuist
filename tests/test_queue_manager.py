@@ -190,6 +190,21 @@ class QueueManagerTests(unittest.TestCase):
         manager.shutdown()
 
 
+    def test_negative_first_offset(self):
+        manager = self.make_manager(lambda *args: {"submitted": True, "message": "ok"})
+        job = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="clazz", secret_val="old", course_name="course", teacher="teacher",
+            max_attempts=3, min_interval_ms=50, max_interval_ms=50,
+            first_offset_ms=-120, interval_mode="fixed",
+        )
+        internal = manager._jobs[job["id"]]
+        self.assertEqual(job["firstOffsetMs"], -120)
+        self.assertEqual(internal["nextAttemptAt"], internal["startTime"] - 120)
+        manager.shutdown()
+
+
 class ServerClockTests(unittest.TestCase):
     def test_multi_sample_picks_lowest_uncertainty(self):
         probes = iter([(1_000_000_100, 1), (1_000_000_050, 1), (1_000_000_200, 2)])

@@ -249,7 +249,11 @@ class QueueManager:
                 "message": (
                     "等待批次开始"
                     if offset == 0
-                    else f"等待批次开始后 {offset} ms"
+                    else (
+                        f"等待批次开始前 {-offset} ms 首包"
+                        if offset < 0
+                        else f"等待批次开始后 {offset} ms"
+                    )
                 ),
                 "warning": None,
                 "prepared": False,
@@ -472,7 +476,9 @@ class QueueManager:
                         continue
                     status = job["status"]
                     if status == "waiting" and not job["prepared"]:
-                        if server_now >= job["startTime"] - 2000:
+                        first_at = int(job.get("nextAttemptAt") or job["startTime"])
+                        prepare_at = min(job["startTime"], first_at) - 2000
+                        if server_now >= prepare_at:
                             self._dispatch(job, "preparing", self._prepare_job)
                     elif status == "waiting" and job["prepared"]:
                         if server_now >= job["nextAttemptAt"]:

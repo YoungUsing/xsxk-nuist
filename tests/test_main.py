@@ -236,7 +236,25 @@ class MainTests(unittest.TestCase):
         self.assertEqual(kwargs["max_interval_ms"], 80)
         self.assertEqual(kwargs["first_offset_ms"], 100)
 
+    def test_queue_accepts_negative_first_offset(self):
+        self.login(); self.refresh()
+        fake = Mock()
+        fake.add_job.return_value = {
+            "id": "job", "status": "waiting", "intervalMode": "fixed",
+            "firstOffsetMs": -50, "minIntervalMs": 80, "maxIntervalMs": 80,
+        }
+        with patch.object(main, "queue_manager", fake):
+            result = self.client.post("/api/queue", json={
+                "batchId": "batch", "clazzType": "XGKC", "clazzId": "clazz",
+                "secretVal": "private", "courseName": "course", "teacher": "teacher",
+                "maxAttempts": 5, "intervalMode": "fixed",
+                "minIntervalMs": 80, "firstOffsetMs": -50,
+            })
+        self.assertEqual(result.status_code, 201)
+        self.assertEqual(fake.add_job.call_args.kwargs["first_offset_ms"], -50)
+
     def test_queue_rejects_bad_offset(self):
+
         self.login(); self.refresh()
         result = self.client.post("/api/queue", json={
             "batchId": "batch", "clazzType": "XGKC", "clazzId": "clazz",
@@ -245,6 +263,13 @@ class MainTests(unittest.TestCase):
             "firstOffsetMs": 999999,
         })
         self.assertEqual(result.status_code, 400)
+        too_neg = self.client.post("/api/queue", json={
+            "batchId": "batch", "clazzType": "XGKC", "clazzId": "clazz",
+            "secretVal": "private", "courseName": "course", "teacher": "teacher",
+            "maxAttempts": 5, "minIntervalMs": 50, "maxIntervalMs": 100,
+            "firstOffsetMs": -999999,
+        })
+        self.assertEqual(too_neg.status_code, 400)
 
     def test_queue_response_cannot_expose_secrets(self):
 

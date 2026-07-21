@@ -177,7 +177,7 @@
                         </div>
                         <div>
                             <label class="form-label" for="firstOffsetInput">首请求偏移 ms</label>
-                            <input class="form-control form-control-sm" type="number" id="firstOffsetInput" min="0" max="60000" value="0" title="相对批次开始时间延迟发首包，0 表示准时">
+                            <input class="form-control form-control-sm" type="number" id="firstOffsetInput" min="-60000" max="60000" value="0" title="相对批次开始时间的首包偏移：负值提前，0 准时，正值延后">
                         </div>
                         <div class="queue-actions text-md-end">
                             <span id="queueSummary" class="text-muted small">0 个任务</span>
@@ -829,8 +829,8 @@
                 }
                 if (minIntervalMs > maxIntervalMs) throw new Error('最小间隔不能大于最大间隔');
             }
-            if (!Number.isInteger(firstOffsetMs) || firstOffsetMs < 0 || firstOffsetMs > 60000) {
-                throw new Error('首请求偏移需为 0-60000 ms');
+            if (!Number.isInteger(firstOffsetMs) || firstOffsetMs < -60000 || firstOffsetMs > 60000) {
+                throw new Error('��请求偏移需为 -60000~60000 ms');
             }
             return { maxAttempts, intervalMode, minIntervalMs, maxIntervalMs, firstOffsetMs };
         }

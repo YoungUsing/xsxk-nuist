@@ -40,33 +40,57 @@ logger = logging.getLogger("xsxk.queue")
 
 
 class ServerClock:
+    """School-server time via RTT midpoint; keep the lowest half-RTT sample."""
+
     def __init__(
         self,
         time_getter: Callable[[], tuple[Optional[int], Optional[int]]] = getSRVTime,
         wall_time: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
+        samples: int = 3,
     ) -> None:
         self._time_getter = time_getter
         self._wall_time = wall_time
         self._monotonic = monotonic
+        self._samples = max(1, int(samples))
         self._lock = threading.Lock()
         self._offset_ms: Optional[float] = None
         self._last_success = 0.0
         self._online_count: Optional[int] = None
         self._uncertainty_ms: Optional[int] = None
 
-    def sync(self, force: bool = False) -> bool:
+    def _probe(self) -> Optional[tuple[float, int, Optional[int]]]:
+        started = self._wall_time() * 1000
+        server_time, online_count = self._time_getter()
+        finished = self._wall_time() * 1000
+        if server_time is None:
+            return None
+        rtt = max(0.0, finished - started)
+        offset = float(server_time) - ((started + finished) / 2)
+        return offset, int(rtt / 2), online_count if isinstance(online_count, int) else None
+
+    def sync(self, force: bool = False, samples: Optional[int] = None) -> bool:
         with self._lock:
             if not force and self._last_success and self._monotonic() - self._last_success < 30:
                 return True
-            started = self._wall_time() * 1000
-            server_time, online_count = self._time_getter()
-            finished = self._wall_time() * 1000
-            if server_time is None:
-                return False
-            self._offset_ms = server_time - ((started + finished) / 2)
-            self._online_count = online_count
-            self._uncertainty_ms = int((finished - started) / 2)
+            count = max(1, int(samples if samples is not None else self._samples))
+
+        best: Optional[tuple[float, int, Optional[int]]] = None
+        for index in range(count):
+            sample = self._probe()
+            if sample is not None and (best is None or sample[1] < best[1]):
+                best = sample
+            if index + 1 < count:
+                time.sleep(0.02)
+
+        with self._lock:
+            if best is None:
+                return self._offset_ms is not None and self._monotonic() - self._last_success <= 120
+            offset, uncertainty, online_count = best
+            self._offset_ms = offset
+            if online_count is not None:
+                self._online_count = online_count
+            self._uncertainty_ms = uncertainty
             self._last_success = self._monotonic()
             return True
 
@@ -80,8 +104,8 @@ class ServerClock:
                 return None
             return int(self._wall_time() * 1000 + self._offset_ms)
 
-    def snapshot(self, force: bool = False) -> dict[str, Any]:
-        success = self.sync(force=force)
+    def snapshot(self, force: bool = False, samples: Optional[int] = None) -> dict[str, Any]:
+        success = self.sync(force=force, samples=samples)
         now = self.now_ms()
         with self._lock:
             return {
@@ -93,6 +117,7 @@ class ServerClock:
 
 
 class QueueManager:
+
     def __init__(
         self,
         submitter: Callable[..., dict[str, Any]] = addClass,
@@ -402,22 +427,39 @@ class QueueManager:
         next_sync = 0.0
         while True:
             if time.monotonic() >= next_sync:
-                # Prefer an active job transport so WebVPN sessions can sync off-campus.
                 sample_transport = None
+                nearest_ms: Optional[int] = None
+                server_preview = self.clock.now_ms()
                 with self._condition:
                     for job in self._jobs.values():
                         if job.get("transport") is not None and job["status"] in ACTIVE_STATES:
                             sample_transport = job.get("transport")
-                            break
+                        if job["status"] in ACTIVE_STATES:
+                            first_at = int(job.get("nextAttemptAt") or job.get("startTime") or 0)
+                            if server_preview is not None:
+                                delta = first_at - server_preview
+                                if nearest_ms is None or delta < nearest_ms:
+                                    nearest_ms = delta
+                samples = 5 if nearest_ms is not None and nearest_ms <= 30_000 else None
                 if sample_transport is not None:
                     token = use_transport(sample_transport)
                     try:
-                        self.clock.sync(force=True)
+                        self.clock.sync(force=True, samples=samples)
                     finally:
                         reset_transport(token)
                 else:
-                    self.clock.sync(force=True)
-                next_sync = time.monotonic() + 30
+                    self.clock.sync(force=True, samples=samples)
+                if nearest_ms is None:
+                    interval = 30.0
+                elif nearest_ms <= 5_000:
+                    interval = 1.0
+                elif nearest_ms <= 30_000:
+                    interval = 3.0
+                elif nearest_ms <= 120_000:
+                    interval = 10.0
+                else:
+                    interval = 30.0
+                next_sync = time.monotonic() + interval
             with self._condition:
                 if self._stopping:
                     return

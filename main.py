@@ -209,11 +209,13 @@ def index():
 def api_server_time():
     context = _auth_context()
     token = _activate_context_transport(context)
+    samples = _valid_int(request.args.get("samples"), 1, 7)
     try:
-        snapshot = queue_manager.clock.snapshot(force=True)
+        snapshot = queue_manager.clock.snapshot(force=True, samples=samples)
     finally:
         reset_transport(token)
     if not snapshot["success"]:
+        logger.warning("server_time sync failed")
         return jsonify({"success": False, "error": "获取服务器时间失败"}), 502
     return jsonify(snapshot)
 

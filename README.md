@@ -38,6 +38,12 @@ uv run python main.py
 
 日志会记录：启动参数、登录/Token 登录、选课/退选结果、队列创建与提交、任务终态。令牌只打印前后各 4 位，不会输出密码或完整 token。轮询类 GET（`/api/queue`、`/api/status`、`/api/server_time`）在 2xx 时默认不写访问日志，避免刷屏。
 
+
+## 自动校时
+
+- 后端对 `/web/now` 做 3 次采样，保留半 RTT 最小的一次
+- 有活跃任务且接近开抢时，自动加密校时（约 30s 内更频繁）
+
 ## Token 登录
 
 登录卡片可切换到「Token」模式：粘贴校方 `Authorization` 令牌即可跳过验证码恢复会话（类似 airline233 的 `--skip-login`）。

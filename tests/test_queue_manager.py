@@ -1,18 +1,39 @@
 import unittest
 import time
 
-from queue_manager import QueueManager
+from queue_manager import QueueManager, ServerClock
 
 
 class FakeClock:
     def __init__(self, now=2_000_000_000_000):
         self.now = now
+        self.sync_calls = 0
 
-    def sync(self, force=False):
+    def sync(self, force=False, samples=None):
+        self.sync_calls += 1
         return True
 
     def now_ms(self):
         return self.now
+
+    def age_ms(self):
+        return 0
+
+    def ready(self):
+        return True
+
+    def snapshot(self, force=False, samples=None):
+        self.sync(force=force, samples=samples)
+        return {
+            "success": True,
+            "server_time": self.now,
+            "online_count": 1,
+            "uncertainty_ms": 5,
+            "rtt_ms": 10,
+            "age_ms": 0,
+            "sample_count": samples or 1,
+            "offset_ms": 0,
+        }
 
 
 class QueueManagerTests(unittest.TestCase):
@@ -167,6 +188,25 @@ class QueueManagerTests(unittest.TestCase):
         manager._prepare_job(job["id"])
         self.assertEqual(internal["nextAttemptAt"], internal["startTime"] + 800)
         manager.shutdown()
+
+
+class ServerClockTests(unittest.TestCase):
+    def test_multi_sample_picks_lowest_uncertainty(self):
+        probes = iter([(1_000_000_100, 1), (1_000_000_050, 1), (1_000_000_200, 2)])
+        # RTTs 40ms, 10ms, 80ms -> keep uncertainty 5
+        walls = iter([0.0, 0.04, 0.05, 0.06, 0.10, 0.18])
+        mono = [0.0]
+        clock = ServerClock(
+            time_getter=lambda: next(probes),
+            wall_time=lambda: next(walls),
+            monotonic=lambda: mono[0],
+            samples=3,
+        )
+        self.assertTrue(clock.sync(force=True, samples=3))
+        self.assertEqual(clock._uncertainty_ms, 5)
+        # now_ms needs a wall reading after probes are exhausted
+        clock._wall_time = lambda: 1.0
+        self.assertIsNotNone(clock.now_ms())
 
 
 if __name__ == "__main__":

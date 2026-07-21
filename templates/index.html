@@ -54,7 +54,7 @@
             <div class="d-flex flex-wrap gap-3">
                 <span>服务器时间 <strong id="serverTimeDisplay">--</strong></span>
                 <span>在线人数 <strong id="onlineCountDisplay">--</strong></span>
-                <span>校时误差 <strong id="offsetDisplay">--</strong></span>
+                <span>同步精度 <strong id="offsetDisplay">--</strong></span>
             </div>
             <button class="btn btn-sm btn-outline-primary" id="syncTimeBtn" type="button">同步</button>
         </section>
@@ -91,35 +91,30 @@
                                 <button type="submit" class="btn btn-primary w-100" id="loginBtn">登录</button>
                             </div>
                         </div>
-                        <div class="form-text mt-2">验证码由本地 OCR 自动处理，界面不再展示。</div>
                     </div>
                     <div id="tokenLoginFields" hidden>
                         <div class="row g-2 align-items-end">
                             <div class="col-md-9">
                                 <label class="form-label" for="authTokenInput">Authorization Token</label>
                                 <input type="password" class="form-control" id="authTokenInput" autocomplete="off" placeholder="从浏览器 Cookie / 请求头复制 Authorization">
-                                <div class="form-text">跳过验证码，用校方已有令牌恢复会话。令牌不会写入磁盘。</div>
                             </div>
                             <div class="col-md-3">
                                 <button type="submit" class="btn btn-primary w-100" id="tokenLoginBtn">Token 登录</button>
                             </div>
                         </div>
                         <div id="tokenVpnFields" class="row g-2 mt-2" hidden>
-                            <div class="col-md-4">
+                            <div class="col-md-6">
                                 <label class="form-label" for="tokenLoginname">学号（WebVPN）</label>
                                 <input type="text" class="form-control" id="tokenLoginname" autocomplete="username">
                             </div>
-                            <div class="col-md-4">
+                            <div class="col-md-6">
                                 <label class="form-label" for="tokenPassword">密码（WebVPN）</label>
                                 <input type="password" class="form-control" id="tokenPassword" autocomplete="current-password">
-                            </div>
-                            <div class="col-md-4 d-flex align-items-end">
-                                <div class="form-text mb-2">校外经 WebVPN 时，仍需账号密码建立 VPN 通道；选课侧用 Token。</div>
                             </div>
                         </div>
                     </div>
                     <div class="mt-2">
-                        <div class="form-text mb-1">访问链路（可单选或双选；双选时只登录一次，共享同一选课 Token）</div>
+                        <div class="form-text mb-1">访问链路</div>
                         <div class="d-flex flex-wrap gap-3">
                             <div class="form-check">
                                 <input class="form-check-input" type="checkbox" id="channelDirectCheckbox" checked>
@@ -265,7 +260,7 @@
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
                 </div>
                 <div class="modal-body">
-                    <p class="mb-2" id="switchVpnHint">登录后可增删直连/WebVPN。同一时间只有一个选课令牌有效，切换只建立链路、不会重新登录。</p>
+                    <p class="mb-2" id="switchVpnHint">选择要使用的访问链路。</p>
                     <div class="d-flex flex-wrap gap-3 mb-3">
                         <div class="form-check">
                             <input class="form-check-input" type="checkbox" id="switchChannelDirect">
@@ -277,9 +272,8 @@
                         </div>
                     </div>
                     <div id="switchVpnCreds" hidden>
-                        <label class="form-label" for="switchVpnPassword">密码（仅新建 WebVPN 会话需要）</label>
+                        <label class="form-label" for="switchVpnPassword">密码</label>
                         <input type="password" class="form-control" id="switchVpnPassword" autocomplete="current-password">
-                        <div class="form-text">SSO 无验证码；不会调用选课登录，旧 token 保持有效。</div>
                     </div>
                 </div>
                 <div class="modal-footer">
@@ -387,7 +381,8 @@
             const display = document.getElementById('serverTimeDisplay');
             display.textContent = state.serverOffsetMs === null ? '--' : formatTime(Date.now() + state.serverOffsetMs);
             document.getElementById('onlineCountDisplay').textContent = state.onlineCount ?? '--';
-            document.getElementById('offsetDisplay').textContent = state.uncertaintyMs === null ? '--' : `±${state.uncertaintyMs} ms`;
+            document.getElementById('offsetDisplay').textContent =
+                state.uncertaintyMs === null ? '--' : `±${state.uncertaintyMs} ms`;
         }
 
         async function syncServerTime() {
@@ -525,8 +520,7 @@
             switchBtn.classList.toggle('btn-outline-primary', true);
             switchBtn.classList.toggle('btn-outline-secondary', false);
             const tags = (state.channels || []).map(channelLabel).join('+') || '未选择';
-            document.getElementById('switchVpnHint').textContent =
-                `当前：${tags}。登录后可增删直连/WebVPN；共用一个选课令牌，添加 WebVPN 仅建立 VPN 会话。`;
+            document.getElementById('switchVpnHint').textContent = `当前链路：${tags}`;
         }
 
         function syncSwitchModalFields() {
@@ -1007,7 +1001,7 @@
             const hasVpn = (state.channels || []).includes('vpn');
             const password = document.getElementById('switchVpnPassword').value;
             if (wantVpn && !hasVpn && !password) {
-                showToast('新建 WebVPN 需要密码（仅 VPN SSO）', true);
+                showToast('添加 WebVPN 需要密码', true);
                 return;
             }
             const button = document.getElementById('confirmSwitchVpnBtn');

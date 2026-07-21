@@ -192,7 +192,7 @@ def _establish_channel_transports(
                 and isinstance(password, str)
                 and password
             ):
-                raise ValueError("WebVPN 需要学号和密码建立 VPN 会话（SSO 无验证码）")
+                raise ValueError("WebVPN 需要学号和密码建立 VPN 会话")
             token = use_transport(transport)
             try:
                 transport.establish_vpn(username.strip(), password)
@@ -992,7 +992,7 @@ def api_switch_transport():
                 jsonify(
                     {
                         "success": False,
-                        "error": "添加 WebVPN 需要密码以建立 VPN 会话（不会重新登录选课系统）",
+                        "error": "添加 WebVPN 需要密码以建立 VPN 会话",
                         "need_password": True,
                     }
                 ),
@@ -1015,7 +1015,7 @@ def api_switch_transport():
                 login_with_token(auth_token)
             except Exception as exc:
                 raise ConnectionError(
-                    f"{_channel_label(channel)} 探测失败（共用令牌）: {exc}"
+                    f"{_channel_label(channel)} 探测失败: {exc}"
                 ) from exc
             finally:
                 reset_transport(probe)
@@ -1061,7 +1061,7 @@ def api_switch_transport():
                 "student": context.get("student"),
                 "updated_jobs": rebind_result.get("updated", 0),
                 "cancelled_jobs": rebind_result.get("cancelled", 0),
-                "message": f"链路已更新为 {labels}（共用令牌，未重新登录）",
+                "message": f"链路已更新为 {labels}",
             }
         )
     except Exception as exc:

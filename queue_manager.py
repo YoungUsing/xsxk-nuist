@@ -278,6 +278,29 @@ class QueueManager:
             self._condition.notify_all()
         return count
 
+
+    def rebind_transport(
+        self,
+        owner: str,
+        transport: Any,
+        auth_token: Optional[str] = None,
+    ) -> int:
+        """Update transport (and optional token) for an owner's non-terminal jobs."""
+        updated = 0
+        with self._condition:
+            for job in self._jobs.values():
+                if job["owner"] != owner:
+                    continue
+                if job["status"] in TERMINAL_STATES:
+                    continue
+                job["transport"] = transport
+                if auth_token:
+                    job["auth_token"] = auth_token
+                job["updatedAt"] = int(time.time() * 1000)
+                updated += 1
+            self._condition.notify_all()
+        return updated
+
     def clear_jobs(self, owner: str) -> dict[str, int]:
         cancelled = self.cancel_all(owner)
         removed = 0

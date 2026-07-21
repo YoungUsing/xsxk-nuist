@@ -489,6 +489,78 @@ def api_queue_clear():
     return jsonify({"success": True, **queue_manager.clear_jobs(_owner(context))})
 
 
+
+
+@app.route("/api/switch_transport", methods=["POST"])
+def api_switch_transport():
+    context, error = _require_auth()
+    if error:
+        return error
+    data = _json_object()
+    if data is None:
+        return jsonify({"success": False, "error": "请求体必须是 JSON 对象"}), 400
+    use_vpn = _boolish(data.get("useVpn") if "useVpn" in data else True)
+    password = data.get("password")
+    if not isinstance(password, str) or not password.strip():
+        return jsonify({"success": False, "error": "切换链路需要密码确认"}), 400
+    student = context.get("student") or {}
+    loginname = student.get("XH")
+    if not isinstance(loginname, str) or not loginname:
+        return jsonify({"success": False, "error": "当前会话缺少学号"}), 400
+    if bool(context.get("use_vpn")) == use_vpn:
+        return jsonify(
+            {
+                "success": True,
+                "use_vpn": use_vpn,
+                "unchanged": True,
+                "message": "已在目标链路上",
+            }
+        )
+
+    transport = _build_transport(use_vpn)
+    token = use_transport(transport)
+    try:
+        if use_vpn:
+            try:
+                transport.establish_vpn(loginname, password.strip())
+            except Exception as exc:
+                raise ConnectionError(f"WebVPN 登录失败: {exc}") from exc
+        captcha_data, captcha_uuid = getCaptcha()
+        captcha_text = solve_captcha(captcha_data)
+        if not captcha_text:
+            raise RuntimeError("验证码识别失败，请稍后重试")
+        login_result = login(loginname, password.strip(), captcha_text, captcha_uuid)
+        auth_token = login_result.get("token")
+        new_student = login_result.get("student")
+        if not isinstance(auth_token, str) or not isinstance(new_student, dict):
+            raise ValueError("切换链路后登录响应无效")
+        context["token"] = auth_token
+        context["student"] = _student_view(new_student)
+        context["transport"] = transport
+        context["use_vpn"] = use_vpn
+        # Categories are batch-scoped; force reload after switch.
+        context["categories"] = {}
+        owner = _owner(context)
+        updated_jobs = 0
+        if owner:
+            updated_jobs = queue_manager.rebind_transport(
+                owner, transport, auth_token=auth_token
+            )
+        return jsonify(
+            {
+                "success": True,
+                "use_vpn": use_vpn,
+                "student": context["student"],
+                "updated_jobs": updated_jobs,
+                "message": "已切换到 WebVPN" if use_vpn else "已切换到直连",
+            }
+        )
+    except Exception as exc:
+        return jsonify({"success": False, "error": str(exc)}), 502
+    finally:
+        reset_transport(token)
+
+
 @app.route("/api/logout", methods=["POST"])
 def api_logout():
     context = _auth_context()

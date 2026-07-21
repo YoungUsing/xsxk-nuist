@@ -135,6 +135,33 @@ class MainTests(unittest.TestCase):
         self.assertNotIn("private", result.get_data(as_text=True))
         self.assertNotIn("token", result.get_data(as_text=True))
 
+
+    def test_switch_transport_to_vpn(self):
+        self.login()
+        context = next(iter(main._auth_contexts.values()))
+        self.assertFalse(context.get("use_vpn"))
+        remote = {"token": "vpn-token", "student": STUDENT}
+        with patch.object(main, "getCaptcha", return_value=("img", "uuid2")), \
+             patch.object(main, "solve_captcha", return_value="abcd"), \
+             patch.object(main, "login", return_value=remote) as relogin, \
+             patch.object(main.XsxkTransport, "establish_vpn") as establish:
+            result = self.client.post("/api/switch_transport", json={
+                "useVpn": True, "password": "pass"
+            })
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(result.json["use_vpn"])
+        self.assertTrue(result.json["success"])
+        establish.assert_called_once()
+        relogin.assert_called_once()
+        context = next(iter(main._auth_contexts.values()))
+        self.assertTrue(context.get("use_vpn"))
+        self.assertEqual(context.get("token"), "vpn-token")
+
+    def test_switch_transport_requires_password(self):
+        self.login()
+        result = self.client.post("/api/switch_transport", json={"useVpn": True})
+        self.assertEqual(result.status_code, 400)
+
     def test_logout_requires_queue_choice(self):
         self.login()
         fake = Mock()

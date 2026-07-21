@@ -358,26 +358,74 @@ class QueueManager:
     def rebind_transport(
         self,
         owner: str,
-        transport: Any,
+        transport: Any = None,
         auth_token: Optional[str] = None,
-    ) -> int:
-        """Update transport (and optional token) for an owner's non-terminal jobs."""
+        *,
+        channel: Optional[str] = None,
+        transports: Optional[dict[str, Any]] = None,
+        remove_channels: Optional[list[str]] = None,
+        cancel_removed: bool = True,
+    ) -> dict[str, int]:
+        """Update non-terminal jobs after transport/channel changes.
+
+        - channel + transport: rebind jobs on that channel
+        - transports map: rebind each job by its channel key
+        - remove_channels: cancel (or leave) jobs on removed channels
+        - auth_token: refresh shared school token on remaining jobs
+        """
         updated = 0
+        cancelled = 0
+        removed = {str(item) for item in (remove_channels or [])}
+        transport_map = dict(transports or {})
         with self._condition:
-            for job in self._jobs.values():
+            for job in list(self._jobs.values()):
                 if job["owner"] != owner:
                     continue
                 if job["status"] in TERMINAL_STATES:
                     continue
-                job["transport"] = transport
+                job_channel = str(job.get("channel") or "direct")
+                if job_channel in removed:
+                    if cancel_removed:
+                        if job["status"] in {"waiting", "preparing", "retry_wait"}:
+                            job["status"] = "cancelled"
+                            job["message"] = "链路已移除"
+                            job["finishedAt"] = int(time.time() * 1000)
+                            job["updatedAt"] = job["finishedAt"]
+                            cancelled += 1
+                        elif job["status"] == "submitting":
+                            job["cancel_requested"] = True
+                            job["updatedAt"] = int(time.time() * 1000)
+                            cancelled += 1
+                    continue
+                changed = False
+                if channel is not None:
+                    if job_channel == str(channel) and transport is not None:
+                        job["transport"] = transport
+                        changed = True
+                elif transport_map:
+                    mapped = transport_map.get(job_channel)
+                    if mapped is not None:
+                        job["transport"] = mapped
+                        changed = True
+                elif transport is not None:
+                    job["transport"] = transport
+                    changed = True
                 if auth_token:
                     job["auth_token"] = auth_token
-                job["updatedAt"] = int(time.time() * 1000)
-                updated += 1
+                    changed = True
+                if changed:
+                    job["updatedAt"] = int(time.time() * 1000)
+                    updated += 1
             self._condition.notify_all()
-        if updated:
-            logger.info("jobs rebound xh=%s count=%s token=%s", owner, updated, bool(auth_token))
-        return updated
+        if updated or cancelled:
+            logger.info(
+                "jobs rebound xh=%s updated=%s cancelled=%s token=%s",
+                owner,
+                updated,
+                cancelled,
+                bool(auth_token),
+            )
+        return {"updated": updated, "cancelled": cancelled}
 
     def clear_jobs(self, owner: str) -> dict[str, int]:
         cancelled = self.cancel_all(owner)

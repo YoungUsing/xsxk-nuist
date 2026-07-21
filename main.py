@@ -923,76 +923,154 @@ def api_queue_clear():
 
 @app.route("/api/switch_transport", methods=["POST"])
 def api_switch_transport():
+    """Hot-switch access channels after login without re-login.
+
+    School Authorization token stays shared. Adding WebVPN only establishes the
+    VPN session; it does not call /auth/login again (which would invalidate the
+    current token).
+    """
     context, error = _require_auth()
     if error:
         return error
     data = _json_object()
     if data is None:
         return jsonify({"success": False, "error": "请求体必须是 JSON 对象"}), 400
-    use_vpn = _boolish(data.get("useVpn") if "useVpn" in data else True)
-    password = data.get("password")
-    if not isinstance(password, str) or not password.strip():
-        return jsonify({"success": False, "error": "切换链路需要密码确认"}), 400
+
+    current = _context_channels(context)
+    if "channels" in data or "links" in data:
+        desired = _parse_channels(data, default_vpn=False)
+    elif "useVpn" in data or "use_vpn" in data:
+        # Legacy single-target toggle: replace current set with one channel.
+        desired = ["vpn" if _boolish(data.get("useVpn", data.get("use_vpn"))) else "direct"]
+    else:
+        desired = list(current)
+
+    if not desired:
+        return jsonify({"success": False, "error": "请至少选择直连或 WebVPN"}), 400
+
+    current_set = set(current)
+    desired_set = set(desired)
+    to_add = [c for c in desired if c not in current_set]
+    to_remove = [c for c in current if c not in desired_set]
+
     student = context.get("student") or {}
-    loginname = student.get("XH")
-    if not isinstance(loginname, str) or not loginname:
-        return jsonify({"success": False, "error": "当前会话缺少学号"}), 400
-    if bool(context.get("use_vpn")) == use_vpn:
+    loginname = data.get("loginname") or data.get("username") or student.get("XH")
+    password = data.get("password")
+    auth_token = context.get("token")
+    if not isinstance(auth_token, str) or not auth_token:
+        return jsonify({"success": False, "error": "会话缺少登录令牌"}), 401
+
+    transports_map = (
+        dict(context.get("transports"))
+        if isinstance(context.get("transports"), dict)
+        else {}
+    )
+    if not transports_map and isinstance(context.get("transport"), XsxkTransport):
+        transports_map[current[0] if current else "direct"] = context["transport"]
+
+    if not to_add and not to_remove:
+        links = _context_public_links(context)
         return jsonify(
             {
                 "success": True,
-                "use_vpn": use_vpn,
                 "unchanged": True,
-                "message": "已在目标链路上",
+                "use_vpn": links["primary"] == "vpn",
+                "links": links,
+                "student": context.get("student"),
+                "updated_jobs": 0,
+                "cancelled_jobs": 0,
+                "message": "链路未变化",
             }
         )
 
-    try:
-        login_result, transport = _auto_login_with_ocr(
-            loginname,
-            password.strip(),
-            use_vpn=use_vpn,
-        )
-        auth_token = login_result["token"]
-        new_student = login_result["student"]
-        context["token"] = auth_token
-        context["student"] = _student_view(new_student)
-        context["transport"] = transport
-        context["use_vpn"] = use_vpn
-        channel = "vpn" if use_vpn else "direct"
-        context["primary"] = channel
-        channels = list(dict.fromkeys([*(_context_channels(context)), channel]))
-        context["channels"] = channels
-        transports_map = (
-            context.get("transports") if isinstance(context.get("transports"), dict) else {}
-        )
-        transports_map[channel] = transport
-        context["transports"] = transports_map
-        # Categories are batch-scoped; force reload after switch.
-        context["categories"] = {}
-        owner = _owner(context)
-        updated_jobs = 0
-        if owner:
-            updated_jobs = queue_manager.rebind_transport(
-                owner, transport, auth_token=auth_token
+    # Adding VPN needs credentials for SSO only (no captcha / no school re-login).
+    if "vpn" in to_add:
+        if not isinstance(loginname, str) or not loginname.strip():
+            return jsonify({"success": False, "error": "添加 WebVPN 需要学号"}), 400
+        if not isinstance(password, str) or not password.strip():
+            return (
+                jsonify(
+                    {
+                        "success": False,
+                        "error": "添加 WebVPN 需要密码以建立 VPN 会话（不会重新登录选课系统）",
+                        "need_password": True,
+                    }
+                ),
+                400,
             )
+
+    try:
+        for channel in to_add:
+            use_vpn = channel == "vpn"
+            transport = _build_transport(use_vpn)
+            if use_vpn:
+                token = use_transport(transport)
+                try:
+                    transport.establish_vpn(loginname.strip(), password.strip())
+                finally:
+                    reset_transport(token)
+            # Optional light probe: ensure token still works on the new transport.
+            probe = use_transport(transport)
+            try:
+                login_with_token(auth_token)
+            except Exception as exc:
+                raise ConnectionError(
+                    f"{_channel_label(channel)} 探测失败（共用令牌）: {exc}"
+                ) from exc
+            finally:
+                reset_transport(probe)
+            transports_map[channel] = transport
+
+        for channel in to_remove:
+            transports_map.pop(channel, None)
+
+        primary = "direct" if "direct" in desired else "vpn"
+        if primary not in transports_map and desired:
+            primary = desired[0]
+        context["channels"] = list(desired)
+        context["transports"] = transports_map
+        context["primary"] = primary
+        context["use_vpn"] = primary == "vpn"
+        context["transport"] = transports_map.get(primary) or context.get("transport")
+        # Keep student/token; categories stay valid (same school session).
+
+        owner = _owner(context)
+        rebind_result = {"updated": 0, "cancelled": 0}
+        if owner:
+            rebind_result = queue_manager.rebind_transport(
+                owner,
+                transports=transports_map,
+                auth_token=auth_token,
+                remove_channels=to_remove,
+            )
+        links = _context_public_links(context)
+        labels = "+".join(links["labels"])
         logger.info(
-            "switch transport xh=%s vpn=%s jobs=%s",
+            "switch transport xh=%s channels=%s add=%s remove=%s jobs=%s",
             owner,
-            use_vpn,
-            updated_jobs,
+            desired,
+            to_add,
+            to_remove,
+            rebind_result,
         )
         return jsonify(
             {
                 "success": True,
-                "use_vpn": use_vpn,
-                "student": context["student"],
-                "updated_jobs": updated_jobs,
-                "message": "已切换到 WebVPN" if use_vpn else "已切换到直连",
+                "use_vpn": links["primary"] == "vpn",
+                "links": links,
+                "student": context.get("student"),
+                "updated_jobs": rebind_result.get("updated", 0),
+                "cancelled_jobs": rebind_result.get("cancelled", 0),
+                "message": f"链路已更新为 {labels}（共用令牌，未重新登录）",
             }
         )
     except Exception as exc:
-        logger.warning("switch transport failed xh=%s vpn=%s err=%s", loginname, use_vpn, exc)
+        logger.warning(
+            "switch transport failed xh=%s desired=%s err=%s",
+            student.get("XH"),
+            desired,
+            exc,
+        )
         return jsonify({"success": False, "error": str(exc)}), 502
 
 

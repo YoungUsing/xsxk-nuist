@@ -340,31 +340,52 @@ class MainTests(unittest.TestCase):
         self.assertNotIn("token", result.get_data(as_text=True))
 
 
-    def test_switch_transport_to_vpn(self):
+    def test_switch_transport_to_vpn_shares_token(self):
         self.login()
         context = next(iter(main._auth_contexts.values()))
-        self.assertFalse(context.get("use_vpn"))
-        remote = {"token": "vpn-token", "student": STUDENT}
-        with patch.object(main, "getCaptcha", return_value=("img", "uuid2")), \
-             patch.object(main, "solve_captcha", return_value="abcd"), \
-             patch.object(main, "login", return_value=remote) as relogin, \
+        self.assertEqual(context.get("channels"), ["direct"])
+        self.assertEqual(context.get("token"), "token")
+        with patch.object(main, "login") as relogin, \
+             patch.object(main, "login_with_token", return_value={"token": "token", "student": STUDENT}) as probe, \
              patch.object(main.XsxkTransport, "establish_vpn") as establish:
             result = self.client.post("/api/switch_transport", json={
                 "useVpn": True, "password": "pass"
             })
         self.assertEqual(result.status_code, 200)
-        self.assertTrue(result.json["use_vpn"])
         self.assertTrue(result.json["success"])
+        self.assertTrue(result.json["use_vpn"])
         establish.assert_called_once()
-        relogin.assert_called_once()
+        probe.assert_called_once_with("token")
+        relogin.assert_not_called()
         context = next(iter(main._auth_contexts.values()))
-        self.assertTrue(context.get("use_vpn"))
-        self.assertEqual(context.get("token"), "vpn-token")
+        self.assertEqual(context.get("token"), "token")
+        self.assertEqual(context.get("channels"), ["vpn"])
+        self.assertEqual(context.get("primary"), "vpn")
 
-    def test_switch_transport_requires_password(self):
+    def test_switch_transport_add_dual_channels(self):
         self.login()
-        result = self.client.post("/api/switch_transport", json={"useVpn": True})
+        with patch.object(main, "login") as relogin, \
+             patch.object(main, "login_with_token", return_value={"token": "token", "student": STUDENT}), \
+             patch.object(main.XsxkTransport, "establish_vpn") as establish:
+            result = self.client.post(
+                "/api/switch_transport",
+                json={"channels": ["direct", "vpn"], "password": "pass"},
+            )
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json["links"]["channels"], ["direct", "vpn"])
+        establish.assert_called_once()
+        relogin.assert_not_called()
+        context = next(iter(main._auth_contexts.values()))
+        self.assertEqual(context["token"], "token")
+        self.assertEqual(sorted(context["channels"]), ["direct", "vpn"])
+        self.assertIn("direct", context["transports"])
+        self.assertIn("vpn", context["transports"])
+
+    def test_switch_transport_add_vpn_requires_password(self):
+        self.login()
+        result = self.client.post("/api/switch_transport", json={"channels": ["direct", "vpn"]})
         self.assertEqual(result.status_code, 400)
+        self.assertTrue(result.json.get("need_password") or "密码" in result.json.get("error", ""))
 
     def test_logout_requires_queue_choice(self):
         self.login()

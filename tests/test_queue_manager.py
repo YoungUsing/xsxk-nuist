@@ -244,5 +244,45 @@ class ServerClockTests(unittest.TestCase):
         self.assertIsNotNone(clock.now_ms())
 
 
+
+    def test_rebind_transport_by_channel_and_remove(self):
+        manager = QueueManager(clock=FakeClock(), autostart=False)
+        t_direct = object()
+        t_vpn = object()
+        t_vpn2 = object()
+        job_d = manager.add_job(
+            owner="0001", auth_token="tok", batch_id="b",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="c1", secret_val="s", course_name="n", teacher="t",
+            max_attempts=3, min_interval_ms=10, max_interval_ms=20,
+            transport=t_direct, channel="direct",
+        )
+        job_v = manager.add_job(
+            owner="0001", auth_token="tok", batch_id="b",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="c1", secret_val="s", course_name="n", teacher="t",
+            max_attempts=3, min_interval_ms=10, max_interval_ms=20,
+            transport=t_vpn, channel="vpn",
+        )
+        result = manager.rebind_transport(
+            "0001",
+            transports={"direct": t_direct, "vpn": t_vpn2},
+            auth_token="tok2",
+        )
+        self.assertEqual(result["updated"], 2)
+        jobs = {j["id"]: j for j in manager.list_jobs("0001")}
+        # list_jobs is public; inspect internal for transport
+        internal = manager._jobs
+        self.assertIs(internal[job_v["id"]]["transport"], t_vpn2)
+        self.assertEqual(internal[job_d["id"]]["auth_token"], "tok2")
+        removed = manager.rebind_transport(
+            "0001",
+            transports={"direct": t_direct},
+            remove_channels=["vpn"],
+        )
+        self.assertEqual(removed["cancelled"], 1)
+        self.assertEqual(internal[job_v["id"]]["status"], "cancelled")
+
+
 if __name__ == "__main__":
     unittest.main()

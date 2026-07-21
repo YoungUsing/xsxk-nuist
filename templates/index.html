@@ -62,7 +62,7 @@
         <section id="statusBar" class="alert alert-secondary d-flex align-items-center justify-content-between gap-2 flex-wrap">
             <span id="loginStatusText">未登录</span>
             <div class="d-flex align-items-center gap-2">
-                <button id="switchVpnBtn" class="btn btn-sm btn-outline-primary" type="button" hidden>切换到 WebVPN</button>
+                <button id="switchVpnBtn" class="btn btn-sm btn-outline-primary" type="button" hidden>调整链路</button>
                 <button id="logoutBtn" class="btn btn-sm btn-outline-danger" type="button" hidden>退出登录</button>
             </div>
         </section>
@@ -261,17 +261,30 @@
         <div class="modal-dialog modal-dialog-centered">
             <div class="modal-content">
                 <div class="modal-header">
-                    <h2 class="modal-title fs-5" id="switchVpnModalLabel">切换访问链路</h2>
+                    <h2 class="modal-title fs-5" id="switchVpnModalLabel">调整访问链路</h2>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
                 </div>
                 <div class="modal-body">
-                    <p class="mb-2" id="switchVpnHint">将切换到 WebVPN 访问。需要重新验证密码并刷新登录态，进行中的队列任务会同步到新链路。</p>
-                    <label class="form-label" for="switchVpnPassword">密码确认</label>
-                    <input type="password" class="form-control" id="switchVpnPassword" autocomplete="current-password">
+                    <p class="mb-2" id="switchVpnHint">登录后可增删直连/WebVPN。同一时间只有一个选课令牌有效，切换只建立链路、不会重新登录。</p>
+                    <div class="d-flex flex-wrap gap-3 mb-3">
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="switchChannelDirect">
+                            <label class="form-check-label" for="switchChannelDirect">直连</label>
+                        </div>
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="switchChannelVpn">
+                            <label class="form-check-label" for="switchChannelVpn">WebVPN（校外）</label>
+                        </div>
+                    </div>
+                    <div id="switchVpnCreds" hidden>
+                        <label class="form-label" for="switchVpnPassword">密码（仅新建 WebVPN 会话需要）</label>
+                        <input type="password" class="form-control" id="switchVpnPassword" autocomplete="current-password">
+                        <div class="form-text">SSO 无验证码；不会调用选课登录，旧 token 保持有效。</div>
+                    </div>
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">取消</button>
-                    <button type="button" class="btn btn-primary" id="confirmSwitchVpnBtn">确认切换</button>
+                    <button type="button" class="btn btn-primary" id="confirmSwitchVpnBtn">确认</button>
                 </div>
             </div>
         </div>
@@ -507,18 +520,30 @@
                 switchBtn.hidden = true;
                 return;
             }
-            // In dual mode, hide single-target switch to avoid confusion.
-            if ((state.channels || []).length > 1) {
-                switchBtn.hidden = true;
-                return;
-            }
             switchBtn.hidden = false;
-            switchBtn.textContent = state.useVpn ? '切换到直连' : '切换到 WebVPN';
-            switchBtn.classList.toggle('btn-outline-primary', !state.useVpn);
-            switchBtn.classList.toggle('btn-outline-secondary', state.useVpn);
-            document.getElementById('switchVpnHint').textContent = state.useVpn
-                ? '将切换到校内直连。需要重新验证密码并刷新登录态，进行中的队列任务会同步到新链路。'
-                : '将切换到 WebVPN 访问。需要重新验证密码并刷新登录态，进行中的队列任务会同步到新链路。';
+            switchBtn.textContent = '调整链路';
+            switchBtn.classList.toggle('btn-outline-primary', true);
+            switchBtn.classList.toggle('btn-outline-secondary', false);
+            const tags = (state.channels || []).map(channelLabel).join('+') || '未选择';
+            document.getElementById('switchVpnHint').textContent =
+                `当前：${tags}。登录后可增删直连/WebVPN；共用一个选课令牌，添加 WebVPN 仅建立 VPN 会话。`;
+        }
+
+        function syncSwitchModalFields() {
+            const channels = state.channels || [];
+            document.getElementById('switchChannelDirect').checked = channels.includes('direct');
+            document.getElementById('switchChannelVpn').checked = channels.includes('vpn');
+            updateSwitchPasswordVisibility();
+        }
+
+        function updateSwitchPasswordVisibility() {
+            const wantVpn = document.getElementById('switchChannelVpn').checked;
+            const hasVpn = (state.channels || []).includes('vpn');
+            const needPassword = wantVpn && !hasVpn;
+            document.getElementById('switchVpnCreds').hidden = !needPassword;
+            if (!needPassword) {
+                document.getElementById('switchVpnPassword').value = '';
+            }
         }
 
         function setLoginStatusText(student, useVpn, links) {
@@ -971,20 +996,30 @@
         document.getElementById('confirmWithdrawBtn').addEventListener('click', confirmWithdrawal);
 
         async function confirmSwitchTransport() {
+            const channels = [];
+            if (document.getElementById('switchChannelDirect').checked) channels.push('direct');
+            if (document.getElementById('switchChannelVpn').checked) channels.push('vpn');
+            if (!channels.length) {
+                showToast('请至少选择一条链路', true);
+                return;
+            }
+            const wantVpn = channels.includes('vpn');
+            const hasVpn = (state.channels || []).includes('vpn');
             const password = document.getElementById('switchVpnPassword').value;
-            if (!password) {
-                showToast('请输入密码确认切换', true);
+            if (wantVpn && !hasVpn && !password) {
+                showToast('新建 WebVPN 需要密码（仅 VPN SSO）', true);
                 return;
             }
             const button = document.getElementById('confirmSwitchVpnBtn');
-            const targetVpn = !state.useVpn;
             button.disabled = true;
-            button.textContent = '切换中';
+            button.textContent = '更新中';
             try {
+                const payload = { channels };
+                if (wantVpn && !hasVpn) payload.password = password;
                 const { data } = await apiFetch('/api/switch_transport', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ useVpn: targetVpn, password })
+                    body: JSON.stringify(payload)
                 });
                 if (!data.success) throw new Error(data.error || '切换失败');
                 if (data.student) {
@@ -993,25 +1028,30 @@
                     renderBatches();
                 }
                 setLoginStatusText(state.student, !!data.use_vpn, data.links);
+                updateConnectionUi();
                 document.getElementById('switchVpnPassword').value = '';
                 switchVpnModal.hide();
-                const jobsNote = data.updated_jobs ? `，已同步 ${data.updated_jobs} 个任务` : '';
-                showToast((data.message || '链路已切换') + jobsNote);
-                await refreshBatch();
+                const notes = [];
+                if (data.updated_jobs) notes.push(`同步 ${data.updated_jobs} 个任务`);
+                if (data.cancelled_jobs) notes.push(`取消 ${data.cancelled_jobs} 个任务`);
+                showToast((data.message || '链路已更新') + (notes.length ? `（${notes.join('，')}）` : ''));
                 await loadQueue();
             } catch (error) {
                 showToast(error.message || '切换失败', true);
             } finally {
                 button.disabled = false;
-                button.textContent = '确认切换';
+                button.textContent = '确认';
             }
         }
 
         document.getElementById('switchVpnBtn').addEventListener('click', () => {
             document.getElementById('switchVpnPassword').value = '';
             updateConnectionUi();
+            syncSwitchModalFields();
             switchVpnModal.show();
         });
+        document.getElementById('switchChannelDirect').addEventListener('change', updateSwitchPasswordVisibility);
+        document.getElementById('switchChannelVpn').addEventListener('change', updateSwitchPasswordVisibility);
         document.getElementById('confirmSwitchVpnBtn').addEventListener('click', confirmSwitchTransport);
         document.getElementById('loginModePasswordBtn').addEventListener('click', () => {
             setLoginMode('password');

@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import secrets
 import threading
 from typing import Any, Optional
@@ -83,18 +84,69 @@ def _auth_context() -> Optional[dict[str, Any]]:
         return _auth_contexts.get(sid)
 
 
+def _parse_channels(data: Optional[dict[str, Any]], *, default_vpn: bool = False) -> list[str]:
+    """Ordered unique channels: direct and/or vpn."""
+    if not isinstance(data, dict):
+        return ["vpn"] if default_vpn else ["direct"]
+    channels: list[str] = []
+    raw = data.get("channels") or data.get("links")
+    if isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, str) and raw.strip():
+        items = re.split(r"[,|\s]+", raw.strip())
+    else:
+        items = []
+        if "useVpn" in data or "use_vpn" in data:
+            items = ["vpn" if _boolish(data.get("useVpn", data.get("use_vpn"))) else "direct"]
+    for item in items:
+        name = str(item).strip().lower()
+        if name in {"direct", "直连"}:
+            channels.append("direct")
+        elif name in {"vpn", "webvpn"}:
+            channels.append("vpn")
+    if not channels:
+        channels = ["vpn"] if default_vpn else ["direct"]
+    ordered: list[str] = []
+    for name in channels:
+        if name not in ordered:
+            ordered.append(name)
+    return ordered
+
+
+def _channel_label(channel: str) -> str:
+    return "WebVPN" if channel == "vpn" else "直连"
+
+
 def _set_auth_context(
     token: str,
     student: dict[str, Any],
     transport: Optional[XsxkTransport] = None,
+    *,
+    channels: Optional[list[str]] = None,
+    transports: Optional[dict[str, XsxkTransport]] = None,
+    primary: Optional[str] = None,
 ) -> dict[str, Any]:
+    """Bind one school token to one or more HTTP transports.
+
+    School auth tokens are single-active: never login twice for dual mode.
+    """
     sid = secrets.token_urlsafe(24)
+    primary_transport = transport or _build_transport(False)
+    primary_channel = primary or (
+        "vpn" if getattr(primary_transport, "use_vpn", False) else "direct"
+    )
+    channel_list = list(channels or [primary_channel])
+    transport_map = dict(transports or {})
+    transport_map.setdefault(primary_channel, primary_transport)
     context = {
         "token": token,
         "student": _student_view(student),
         "categories": {},
-        "transport": transport or _build_transport(False),
-        "use_vpn": bool(getattr(transport, "use_vpn", False)),
+        "transport": transport_map.get(primary_channel, primary_transport),
+        "use_vpn": primary_channel == "vpn",
+        "primary": primary_channel,
+        "channels": channel_list,
+        "transports": transport_map,
     }
     with _auth_lock:
         previous = session.get("sid")
@@ -103,6 +155,103 @@ def _set_auth_context(
         _auth_contexts[sid] = context
     session["sid"] = sid
     return context
+
+
+def _context_channels(context: dict[str, Any]) -> list[str]:
+    channels = context.get("channels")
+    if isinstance(channels, list) and channels:
+        return [str(item) for item in channels]
+    return ["vpn" if context.get("use_vpn") else "direct"]
+
+
+def _context_public_links(context: dict[str, Any]) -> dict[str, Any]:
+    channels = _context_channels(context)
+    primary = context.get("primary") or ("vpn" if context.get("use_vpn") else "direct")
+    return {
+        "channels": channels,
+        "primary": primary,
+        "labels": [_channel_label(item) for item in channels],
+        "dual": len(channels) > 1,
+    }
+
+
+def _establish_channel_transports(
+    channels: list[str],
+    *,
+    username: Optional[str] = None,
+    password: Optional[str] = None,
+) -> dict[str, XsxkTransport]:
+    transports: dict[str, XsxkTransport] = {}
+    for channel in channels:
+        use_vpn = channel == "vpn"
+        transport = _build_transport(use_vpn)
+        if use_vpn:
+            if not (
+                isinstance(username, str)
+                and username.strip()
+                and isinstance(password, str)
+                and password
+            ):
+                raise ValueError("WebVPN 需要学号和密码建立 VPN 会话（SSO 无验证码）")
+            token = use_transport(transport)
+            try:
+                transport.establish_vpn(username.strip(), password)
+            finally:
+                reset_transport(token)
+        transports[channel] = transport
+    return transports
+
+
+def _password_login_once(
+    loginname: str,
+    password: str,
+    channels: list[str],
+) -> tuple[str, dict[str, Any], dict[str, XsxkTransport], str]:
+    """Single school login + multi transport bind (shared token)."""
+    if not channels:
+        raise ValueError("请至少选择一条访问链路")
+    transports = _establish_channel_transports(
+        channels, username=loginname, password=password
+    )
+    # Prefer logging in on direct when available; token is shared afterward.
+    primary = "direct" if "direct" in transports else "vpn"
+    primary_transport = transports[primary]
+    token = use_transport(primary_transport)
+    try:
+        # Reuse OCR login but transport already prepared; avoid second VPN establish
+        # by calling getCaptcha/login on the active transport only.
+        last_error: Optional[Exception] = None
+        login_result: Optional[dict[str, Any]] = None
+        for attempt in range(1, 6):
+            try:
+                captcha_data, captcha_uuid = getCaptcha()
+            except Exception as exc:
+                last_error = exc
+                continue
+            captcha_text = solve_captcha(captcha_data)
+            if not captcha_text:
+                last_error = RuntimeError("验证码自动识别失败")
+                continue
+            try:
+                login_result = login(loginname, password, captcha_text, captcha_uuid)
+                break
+            except Exception as exc:
+                last_error = exc
+                if "验证码" in str(exc):
+                    continue
+                raise
+        if not login_result:
+            raise RuntimeError(
+                str(last_error) if last_error else "自动登录失败（验证码多次识别未通过）"
+            )
+    finally:
+        reset_transport(token)
+
+    auth_token = login_result.get("token")
+    student = login_result.get("student")
+    if not isinstance(auth_token, str) or not isinstance(student, dict):
+        raise ValueError("登录响应缺少令牌或学生信息")
+    return auth_token, student, transports, primary
 
 
 def _clear_auth_context() -> None:
@@ -360,7 +509,7 @@ def api_login():
         return jsonify({"success": False, "error": "请求体必须是 JSON 对象"}), 400
     loginname = data.get("loginname")
     password = data.get("password")
-    use_vpn = _boolish(data.get("useVpn") if "useVpn" in data else False)
+    channels = _parse_channels(data, default_vpn=False)
     if not (
         isinstance(loginname, str)
         and loginname.strip()
@@ -368,33 +517,47 @@ def api_login():
         and password
     ):
         return jsonify({"success": False, "error": "请填写学号和密码"}), 400
+    if not channels:
+        return jsonify({"success": False, "error": "请至少选择直连或 WebVPN"}), 400
     try:
-        login_result, transport = _auto_login_with_ocr(
-            loginname.strip(),
-            password,
-            use_vpn=use_vpn,
+        auth_token, student, transports, primary = _password_login_once(
+            loginname.strip(), password, channels
         )
-        auth_token = login_result["token"]
-        student = login_result["student"]
-        context = _set_auth_context(auth_token, student, transport=transport)
+        context = _set_auth_context(
+            auth_token,
+            student,
+            transport=transports[primary],
+            channels=list(transports.keys()),
+            transports=transports,
+            primary=primary,
+        )
         session.pop("captcha_uuid", None)
         session.pop("pending_use_vpn", None)
+        links = _context_public_links(context)
         logger.info(
-            "login ok xh=%s vpn=%s mode=password",
+            "login ok xh=%s channels=%s primary=%s mode=password shared_token=1",
             context["student"].get("XH"),
-            use_vpn,
+            links["channels"],
+            primary,
         )
         return jsonify(
             {
                 "success": True,
-                "data": {"student": context["student"], "use_vpn": use_vpn},
+                "data": {
+                    "student": context["student"],
+                    "use_vpn": links["primary"] == "vpn",
+                    "links": links,
+                },
                 "student": context["student"],
-                "use_vpn": use_vpn,
+                "use_vpn": links["primary"] == "vpn",
+                "links": links,
             }
         )
     except Exception as exc:
         message = str(exc)
-        logger.warning("login failed mode=password vpn=%s err=%s", use_vpn, message)
+        logger.warning(
+            "login failed mode=password channels=%s err=%s", channels, message
+        )
         return jsonify({"success": False, "error": message}), 401
 
 
@@ -404,66 +567,60 @@ def api_login_token():
     if data is None:
         return jsonify({"success": False, "error": "请求体必须是 JSON 对象"}), 400
     auth_token = data.get("token") or data.get("authorization")
-    use_vpn = _boolish(
-        data.get("useVpn") if "useVpn" in data else session.get("pending_use_vpn")
-    )
+    channels = _parse_channels(data, default_vpn=False)
     if not isinstance(auth_token, str) or not auth_token.strip():
         return jsonify({"success": False, "error": "令牌不能为空"}), 400
-
-    transport = _build_transport(use_vpn)
-    token = use_transport(transport)
+    if not channels:
+        return jsonify({"success": False, "error": "请至少选择直连或 WebVPN"}), 400
+    username = data.get("loginname") or data.get("username") or data.get("xh")
+    password = data.get("password")
     try:
-        if use_vpn:
-            # Token login still needs a live WebVPN cookie tunnel when off-campus.
-            username = data.get("loginname") or data.get("username") or data.get("xh")
-            password = data.get("password")
-            if not (
-                isinstance(username, str)
-                and username.strip()
-                and isinstance(password, str)
-                and password
-            ):
-                return (
-                    jsonify(
-                        {
-                            "success": False,
-                            "error": "WebVPN 令牌登录需要同时提供学号和密码以建立 VPN 会话",
-                        }
-                    ),
-                    400,
-                )
-            try:
-                transport.establish_vpn(username.strip(), password)
-            except Exception as exc:
-                raise ConnectionError(f"WebVPN 登录失败: {exc}") from exc
-
-        login_result = login_with_token(auth_token.strip())
+        transports = _establish_channel_transports(
+            channels, username=username, password=password
+        )
+        primary = "direct" if "direct" in transports else "vpn"
+        token = use_transport(transports[primary])
+        try:
+            login_result = login_with_token(auth_token.strip())
+        finally:
+            reset_transport(token)
         school_token = login_result.get("token")
         student = login_result.get("student")
         if not isinstance(school_token, str) or not isinstance(student, dict):
             raise ValueError("令牌登录响应缺少令牌或学生信息")
-        context = _set_auth_context(school_token, student, transport=transport)
+        context = _set_auth_context(
+            school_token,
+            student,
+            transport=transports[primary],
+            channels=list(transports.keys()),
+            transports=transports,
+            primary=primary,
+        )
         session.pop("captcha_uuid", None)
         session.pop("pending_use_vpn", None)
+        links = _context_public_links(context)
         logger.info(
-            "login ok xh=%s vpn=%s mode=token token=%s",
+            "login ok xh=%s channels=%s primary=%s mode=token shared_token=1",
             context["student"].get("XH"),
-            use_vpn,
-            redact(school_token),
+            links["channels"],
+            primary,
         )
         return jsonify(
             {
                 "success": True,
-                "data": {"student": context["student"], "use_vpn": use_vpn},
+                "data": {
+                    "student": context["student"],
+                    "use_vpn": links["primary"] == "vpn",
+                    "links": links,
+                },
                 "student": context["student"],
-                "use_vpn": use_vpn,
+                "use_vpn": links["primary"] == "vpn",
+                "links": links,
             }
         )
     except Exception as exc:
-        logger.warning("login failed mode=token vpn=%s err=%s", use_vpn, exc)
+        logger.warning("login failed mode=token channels=%s err=%s", channels, exc)
         return jsonify({"success": False, "error": str(exc)}), 401
-    finally:
-        reset_transport(token)
 
 
 @app.route("/api/status", methods=["GET"])
@@ -471,11 +628,13 @@ def api_status():
     context = _auth_context()
     if not context or not _owner(context):
         return jsonify({"logged_in": False})
+    links = _context_public_links(context)
     return jsonify(
         {
             "logged_in": True,
             "student": context["student"],
-            "use_vpn": bool(context.get("use_vpn")),
+            "use_vpn": links["primary"] == "vpn",
+            "links": links,
         }
     )
 
@@ -674,47 +833,70 @@ def api_queue():
         max_interval = min_interval
     elif min_interval > max_interval:
         return jsonify({"success": False, "error": "随机间隔下限不能大于上限"}), 400
-    try:
-        job = queue_manager.add_job(
-            owner=owner,
-            auth_token=context["token"],
-            batch_id=batch_id,
-            batch_begin_time=batch["beginTime"],
-            clazz_type=clazz_type,
-            clazz_id=clazz_id,
-            secret_val=secret_val,
-            course_name=course_name,
-            teacher=teacher,
-            max_attempts=max_attempts,
-            min_interval_ms=min_interval,
-            max_interval_ms=max_interval,
-            first_offset_ms=first_offset,
-            interval_mode=interval_mode,
-            transport=context.get("transport"),
-        )
-    except ValueError as exc:
+    requested = _parse_channels(data, default_vpn=bool(context.get("use_vpn")))
+    available = set(_context_channels(context))
+    selected = [channel for channel in requested if channel in available]
+    if not selected:
+        # fall back to all logged-in channels when client omits valid selection
+        selected = _context_channels(context)
+    transports_map = (
+        context.get("transports") if isinstance(context.get("transports"), dict) else {}
+    )
+    shared_token = context.get("token")
+    if not isinstance(shared_token, str) or not shared_token:
+        return jsonify({"success": False, "error": "会话缺少登录令牌"}), 401
+
+    jobs = []
+    errors = []
+    for channel in selected:
+        transport = transports_map.get(channel) or context.get("transport")
+        try:
+            job = queue_manager.add_job(
+                owner=owner,
+                auth_token=shared_token,
+                batch_id=batch_id,
+                batch_begin_time=batch["beginTime"],
+                clazz_type=clazz_type,
+                clazz_id=clazz_id,
+                secret_val=secret_val,
+                course_name=course_name,
+                teacher=teacher,
+                max_attempts=max_attempts,
+                min_interval_ms=min_interval,
+                max_interval_ms=max_interval,
+                first_offset_ms=first_offset,
+                interval_mode=interval_mode,
+                transport=transport,
+                channel=channel,
+            )
+            jobs.append(job)
+        except ValueError as exc:
+            errors.append(f"{_channel_label(channel)}: {exc}")
+    if not jobs:
         logger.warning(
-            "queue create rejected xh=%s clazz=%s err=%s",
-            owner,
-            clazz_id,
-            exc,
+            "queue create rejected xh=%s clazz=%s err=%s", owner, clazz_id, errors
         )
-        return jsonify({"success": False, "error": str(exc)}), 409
+        return jsonify({"success": False, "error": "；".join(errors) or "任务创建失败"}), 409
     logger.info(
-        "queue create xh=%s job=%s course=%s clazz=%s start=%s attempts=%s mode=%s interval=%s-%sms offset=%sms vpn=%s",
+        "queue create xh=%s jobs=%s course=%s clazz=%s channels=%s shared_token=1",
         owner,
-        job.get("id"),
+        [job.get("id") for job in jobs],
         course_name,
         clazz_id,
-        batch.get("beginTime"),
-        max_attempts,
-        interval_mode,
-        min_interval,
-        max_interval,
-        first_offset,
-        bool(context.get("use_vpn")),
+        selected,
     )
-    return jsonify({"success": True, "job": job}), 201
+    return (
+        jsonify(
+            {
+                "success": True,
+                "job": jobs[0],
+                "jobs": jobs,
+                "channels": selected,
+                "errors": errors or None,
+            }
+        ),
+        201,
+    )
 
 
 @app.route("/api/queue/<job_id>", methods=["DELETE"])
@@ -777,6 +959,15 @@ def api_switch_transport():
         context["student"] = _student_view(new_student)
         context["transport"] = transport
         context["use_vpn"] = use_vpn
+        channel = "vpn" if use_vpn else "direct"
+        context["primary"] = channel
+        channels = list(dict.fromkeys([*(_context_channels(context)), channel]))
+        context["channels"] = channels
+        transports_map = (
+            context.get("transports") if isinstance(context.get("transports"), dict) else {}
+        )
+        transports_map[channel] = transport
+        context["transports"] = transports_map
         # Categories are batch-scoped; force reload after switch.
         context["categories"] = {}
         owner = _owner(context)

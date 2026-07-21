@@ -83,7 +83,27 @@ class QueueManagerTests(unittest.TestCase):
         self.assertNotIn("secret_val", public)
         manager.shutdown()
 
+    def test_duplicate_allows_other_channel(self):
+        manager = self.make_manager(lambda *args: {})
+        first = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="clazz", secret_val="old", course_name="course", teacher="teacher",
+            max_attempts=3, min_interval_ms=50, max_interval_ms=50, channel="direct",
+        )
+        second = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="clazz", secret_val="old", course_name="course", teacher="teacher",
+            max_attempts=3, min_interval_ms=50, max_interval_ms=50, channel="vpn",
+        )
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(first["channel"], "direct")
+        self.assertEqual(second["channel"], "vpn")
+        manager.shutdown()
+
     def test_duplicate_and_cancel(self):
+
         manager = self.make_manager(lambda *args: {})
         first = self.add(manager)
         with self.assertRaises(ValueError):

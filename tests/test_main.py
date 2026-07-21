@@ -65,7 +65,7 @@ class MainTests(unittest.TestCase):
                 "/api/login_token",
                 json={"token": "t", "useVpn": True},
             )
-        self.assertEqual(result.status_code, 400)
+        self.assertEqual(result.status_code, 401)
         self.assertIn("WebVPN", result.json["error"])
         token_login.assert_not_called()
 
@@ -87,7 +87,60 @@ class MainTests(unittest.TestCase):
         establish.assert_called_once_with("0001", "pass")
         token_login.assert_called_once_with("vpn-tok")
 
+    def test_password_login_dual_channels_shared_token(self):
+        with patch.object(main, "getCaptcha", return_value=("img", "uuid")), \
+             patch.object(main, "solve_captcha", return_value="ab12"), \
+             patch.object(main, "login", return_value={"token": "one-token", "student": STUDENT}) as login_fn, \
+             patch.object(main.XsxkTransport, "establish_vpn") as establish:
+            result = self.client.post(
+                "/api/login",
+                json={
+                    "loginname": "0001",
+                    "password": "pass",
+                    "channels": ["direct", "vpn"],
+                },
+            )
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json["links"]["channels"], ["direct", "vpn"])
+        self.assertTrue(result.json["links"]["dual"])
+        login_fn.assert_called_once()  # single school login / single token
+        establish.assert_called_once_with("0001", "pass")
+        context = next(iter(main._auth_contexts.values()))
+        self.assertEqual(context["token"], "one-token")
+        self.assertEqual(set(context["transports"]), {"direct", "vpn"})
+
+    def test_queue_creates_job_per_channel_same_token(self):
+        self.login(); self.refresh()
+        context = next(iter(main._auth_contexts.values()))
+        context["channels"] = ["direct", "vpn"]
+        context["primary"] = "direct"
+        direct = main.XsxkTransport(use_vpn=False)
+        vpn = main.XsxkTransport(use_vpn=True)
+        context["transports"] = {"direct": direct, "vpn": vpn}
+        context["transport"] = direct
+        context["token"] = "shared"
+        fake = Mock()
+        fake.add_job.side_effect = [
+            {"id": "j1", "channel": "direct", "status": "waiting"},
+            {"id": "j2", "channel": "vpn", "status": "waiting"},
+        ]
+        with patch.object(main, "queue_manager", fake):
+            result = self.client.post("/api/queue", json={
+                "batchId": "batch", "clazzType": "XGKC", "clazzId": "clazz",
+                "secretVal": "private", "courseName": "course", "teacher": "teacher",
+                "maxAttempts": 3, "intervalMode": "fixed", "minIntervalMs": 50,
+                "channels": ["direct", "vpn"],
+            })
+        self.assertEqual(result.status_code, 201)
+        self.assertEqual(len(result.json["jobs"]), 2)
+        self.assertEqual(fake.add_job.call_count, 2)
+        tokens = {c.kwargs["auth_token"] for c in fake.add_job.call_args_list}
+        self.assertEqual(tokens, {"shared"})
+        channels = [c.kwargs["channel"] for c in fake.add_job.call_args_list]
+        self.assertEqual(channels, ["direct", "vpn"])
+
     def test_password_login_auto_solves_captcha(self):
+
         with patch.object(main, "getCaptcha", return_value=("img", "uuid")) as getter, \
              patch.object(main, "solve_captcha", return_value="ab12") as solver, \
              patch.object(main, "login", return_value={"token": "token", "student": STUDENT}) as login_fn:

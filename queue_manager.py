@@ -204,11 +204,13 @@ class QueueManager:
         first_offset_ms: int = 0,
         interval_mode: str = "random",
         transport: Any = None,
+        channel: str = "direct",
     ) -> dict[str, Any]:
         start_time = self._parse_start_time(batch_begin_time)
         mode = self._normalize_interval_mode(interval_mode)
         offset = int(first_offset_ms)
         with self._condition:
+            channel_name = str(channel or "direct")
             duplicate = next(
                 (
                     job
@@ -217,6 +219,7 @@ class QueueManager:
                     and job["batchId"] == batch_id
                     and job["clazzType"] == clazz_type
                     and job["clazzId"] == clazz_id
+                    and job.get("channel", "direct") == channel_name
                     and job["status"] in ACTIVE_STATES
                 ),
                 None,
@@ -238,6 +241,7 @@ class QueueManager:
                 "clazzId": clazz_id,
                 "courseName": course_name,
                 "teacher": teacher,
+                "channel": channel_name,
                 "startTime": start_time,
                 "firstOffsetMs": offset,
                 "intervalMode": mode,
@@ -290,6 +294,7 @@ class QueueManager:
             "clazzId",
             "courseName",
             "teacher",
+            "channel",
             "startTime",
             "status",
             "attempts",

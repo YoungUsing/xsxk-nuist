@@ -118,9 +118,18 @@
                             </div>
                         </div>
                     </div>
-                    <div class="form-check mt-2">
-                        <input class="form-check-input" type="checkbox" id="useVpnCheckbox">
-                        <label class="form-check-label" for="useVpnCheckbox">通过 WebVPN 访问（校外；SSO 无需验证码，仅选课登录自动 OCR）</label>
+                    <div class="mt-2">
+                        <div class="form-text mb-1">访问链路（可单选或双选；双选时只登录一次，共享同一选课 Token）</div>
+                        <div class="d-flex flex-wrap gap-3">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="channelDirectCheckbox" checked>
+                                <label class="form-check-label" for="channelDirectCheckbox">直连</label>
+                            </div>
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="channelVpnCheckbox">
+                                <label class="form-check-label" for="channelVpnCheckbox">WebVPN（校外）</label>
+                            </div>
+                        </div>
                     </div>
                 </form>
             </div>
@@ -296,6 +305,7 @@
         const state = {
             student: null,
             useVpn: false,
+            channels: ['direct'],
             loginMode: 'password',
             batches: [],
             categories: [],
@@ -473,9 +483,32 @@
         }
 
 
+        function selectedChannels() {
+            const channels = [];
+            if (document.getElementById('channelDirectCheckbox')?.checked) channels.push('direct');
+            if (document.getElementById('channelVpnCheckbox')?.checked) channels.push('vpn');
+            return channels;
+        }
+
+        function channelLabel(channel) {
+            return channel === 'vpn' ? 'WebVPN' : '直连';
+        }
+
+        function applyLinks(links) {
+            if (links && Array.isArray(links.channels) && links.channels.length) {
+                state.channels = links.channels.slice();
+                state.useVpn = links.primary === 'vpn' || links.channels.includes('vpn');
+            }
+        }
+
         function updateConnectionUi() {
             const switchBtn = document.getElementById('switchVpnBtn');
             if (!state.student) {
+                switchBtn.hidden = true;
+                return;
+            }
+            // In dual mode, hide single-target switch to avoid confusion.
+            if ((state.channels || []).length > 1) {
                 switchBtn.hidden = true;
                 return;
             }
@@ -488,13 +521,16 @@
                 : '将切换到 WebVPN 访问。需要重新验证密码并刷新登录态，进行中的队列任务会同步到新链路。';
         }
 
-        function setLoginStatusText(student, useVpn) {
-            state.useVpn = !!useVpn;
-            const vpnTag = state.useVpn ? ' · WebVPN' : ' · 直连';
+        function setLoginStatusText(student, useVpn, links) {
+            applyLinks(links);
+            if (!links) state.useVpn = !!useVpn;
+            const tags = (state.channels || [state.useVpn ? 'vpn' : 'direct'])
+                .map(channelLabel).join('+');
             document.getElementById('loginStatusText').textContent =
-                `已登录：${student.XM} (${student.XH})${vpnTag}`;
+                `已登录：${student.XM} (${student.XH}) · ${tags}`;
             updateConnectionUi();
         }
+
 
         async function checkStatus() {
             try {
@@ -504,7 +540,7 @@
                     return;
                 }
                 state.student = data.student;
-                setLoginStatusText(data.student, !!(data.use_vpn ?? data.data?.use_vpn));
+                setLoginStatusText(data.student, !!(data.use_vpn ?? data.data?.use_vpn), data.links || data.data?.links);
                 document.getElementById('logoutBtn').hidden = false;
                 document.getElementById('loginCard').hidden = true;
                 document.getElementById('mainPanel').hidden = false;
@@ -526,6 +562,7 @@
             document.getElementById('logoutBtn').hidden = true;
             document.getElementById('switchVpnBtn').hidden = true;
             state.useVpn = false;
+            state.channels = ['direct'];
             document.getElementById('loginCard').hidden = false;
             document.getElementById('mainPanel').hidden = true;
             stopQueuePolling();
@@ -545,7 +582,7 @@
         }
 
         function updateTokenVpnFields() {
-            const useVpn = document.getElementById('useVpnCheckbox')?.checked || false;
+            const useVpn = selectedChannels().includes('vpn');
             const tokenMode = state.loginMode === 'token';
             const box = document.getElementById('tokenVpnFields');
             if (box) box.hidden = !(tokenMode && useVpn);
@@ -555,13 +592,14 @@
         }
 
         async function submitLogin() {
-            const useVpn = document.getElementById('useVpnCheckbox')?.checked || false;
+            const channels = selectedChannels();
+            if (!channels.length) throw new Error('请至少勾选直连或 WebVPN');
             if (state.loginMode === 'token') {
                 const payload = {
                     token: document.getElementById('authTokenInput').value.trim(),
-                    useVpn
+                    channels
                 };
-                if (useVpn) {
+                if (channels.includes('vpn')) {
                     payload.loginname = document.getElementById('tokenLoginname').value.trim()
                         || document.getElementById('loginname').value.trim();
                     payload.password = document.getElementById('tokenPassword').value
@@ -571,19 +609,25 @@
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
                 });
-                if (data.success) return true;
+                if (data.success) {
+                    applyLinks(data.links || data.data?.links);
+                    return true;
+                }
                 throw new Error(data.error || 'Token 登录失败');
             }
             const payload = {
                 loginname: document.getElementById('loginname').value.trim(),
                 password: document.getElementById('password').value,
-                useVpn
+                channels
             };
             const { data } = await apiFetch('/api/login', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
             });
-            if (data.success) return true;
+            if (data.success) {
+                applyLinks(data.links || data.data?.links);
+                return true;
+            }
             throw new Error(data.error || '登录失败');
         }
 
@@ -843,7 +887,8 @@
                     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
                 });
                 if (!data.success) throw new Error(data.error || '任务创建失败');
-                showToast(`已加入队列：${jobData.courseName} - ${jobData.teacher}`);
+                const n = (data.jobs || [data.job]).filter(Boolean).length;
+                showToast(`已加入队列：${jobData.courseName} - ${jobData.teacher}${n > 1 ? `（${n} 条链路）` : ''}`);
                 await loadQueue();
             } catch (error) { showToast(error.message || '任务创建失败', true); }
         }
@@ -860,7 +905,7 @@
                 return `<div class="queue-item d-flex justify-content-between align-items-center gap-3">
                     <div><strong>${escapeHtml(job.courseName)}</strong> · ${escapeHtml(job.teacher)}
                         <span class="badge ${badgeClass}">${escapeHtml(label)}</span>
-                        <div class="queue-meta">${escapeHtml(job.clazzId)} · ${new Date(job.startTime).toLocaleString()} · ${job.attempts}/${job.maxAttempts} 次 · ${job.intervalMode === 'fixed' ? `等间隔 ${job.minIntervalMs}ms` : `随机 ${job.minIntervalMs}-${job.maxIntervalMs}ms`}${job.firstOffsetMs ? ` · 偏移 ${job.firstOffsetMs}ms` : ''}</div>
+                        <div class="queue-meta">${escapeHtml(job.clazzId)} · ${new Date(job.startTime).toLocaleString()} · ${job.attempts}/${job.maxAttempts} 次 · ${job.intervalMode === 'fixed' ? `等间隔 ${job.minIntervalMs}ms` : `随机 ${job.minIntervalMs}-${job.maxIntervalMs}ms`}${job.firstOffsetMs ? ` · 偏移 ${job.firstOffsetMs}ms` : ''} · ${escapeHtml(channelLabel(job.channel || 'direct'))}</div>
                         <div class="queue-meta">${escapeHtml(job.message || '')}${job.warning ? ` · ${escapeHtml(job.warning)}` : ''}</div>
                     </div>
                     ${removable ? `<button class="btn btn-sm btn-outline-danger cancel-job-btn" data-job-id="${escapeHtml(job.id)}" type="button">取消</button>` : ''}
@@ -947,7 +992,7 @@
                     renderStudent();
                     renderBatches();
                 }
-                setLoginStatusText(state.student, !!data.use_vpn);
+                setLoginStatusText(state.student, !!data.use_vpn, data.links);
                 document.getElementById('switchVpnPassword').value = '';
                 switchVpnModal.hide();
                 const jobsNote = data.updated_jobs ? `，已同步 ${data.updated_jobs} 个任务` : '';
@@ -972,9 +1017,8 @@
             setLoginMode('password');
         });
         document.getElementById('loginModeTokenBtn').addEventListener('click', () => setLoginMode('token'));
-        document.getElementById('useVpnCheckbox').addEventListener('change', () => {
-            updateTokenVpnFields();
-        });
+        document.getElementById('channelDirectCheckbox').addEventListener('change', updateTokenVpnFields);
+        document.getElementById('channelVpnCheckbox').addEventListener('change', updateTokenVpnFields);
         document.getElementById('loginForm').addEventListener('submit', async event => {
             event.preventDefault();
             const isToken = state.loginMode === 'token';

@@ -212,5 +212,3 @@ __marimo__/
 
 # runtime logs directory
 logs/
-*.spec
-!xsxk-nuist.spec.bak

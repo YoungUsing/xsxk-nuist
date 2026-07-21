@@ -319,6 +319,7 @@
         const toast = new bootstrap.Toast(toastElement);
         const logoutModal = new bootstrap.Modal(document.getElementById('logoutModal'));
         const withdrawModal = new bootstrap.Modal(document.getElementById('withdrawModal'));
+        const switchVpnModal = new bootstrap.Modal(document.getElementById('switchVpnModal'));
         const activeQueueStates = new Set(['waiting', 'preparing', 'submitting', 'retry_wait', 'submitted']);
         const queueStatus = {
             waiting: ['等待开始', 'text-bg-secondary'],

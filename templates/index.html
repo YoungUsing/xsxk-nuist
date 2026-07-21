@@ -830,7 +830,7 @@
                 if (minIntervalMs > maxIntervalMs) throw new Error('最小间隔不能大于最大间隔');
             }
             if (!Number.isInteger(firstOffsetMs) || firstOffsetMs < -60000 || firstOffsetMs > 60000) {
-                throw new Error('��请求偏移需为 -60000~60000 ms');
+                throw new Error('首请求偏移需为 -60000~60000 ms');
             }
             return { maxAttempts, intervalMode, minIntervalMs, maxIntervalMs, firstOffsetMs };
         }

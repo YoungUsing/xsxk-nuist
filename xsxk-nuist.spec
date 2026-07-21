@@ -1,10 +1,12 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
+import sys
 
 from PyInstaller.utils.hooks import collect_all, collect_data_files
 
 block_cipher = None
 project = Path(SPECPATH)
+icon_file = project / "assets" / "app-icon.ico"
 
 ddddocr_datas, ddddocr_binaries, ddddocr_hidden = collect_all("ddddocr")
 onnx_datas, onnx_binaries, onnx_hidden = collect_all("onnxruntime")
@@ -84,4 +86,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=str(icon_file) if sys.platform == "win32" else None,
 )

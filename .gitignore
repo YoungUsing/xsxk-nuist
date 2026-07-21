@@ -211,3 +211,4 @@ __marimo__/
 
 # runtime logs directory
 logs/
+*.spec.bak

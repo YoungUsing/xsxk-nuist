@@ -1,0 +1,142 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create/publish (e.g. v0.1.0). Leave empty to only build artifacts."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install and test
+        run: |
+          uv python install
+          uv sync --frozen
+          uv run python -m unittest discover -s tests -q
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            os_tag: windows
+            arch_tag: x64
+            artifact: xsxk-nuist-windows-x64.exe
+          - os: macos-latest
+            os_tag: macos
+            arch_tag: arm64
+            artifact: xsxk-nuist-macos-arm64
+          - os: macos-13
+            os_tag: macos
+            arch_tag: x64
+            artifact: xsxk-nuist-macos-x64
+          - os: ubuntu-22.04
+            os_tag: linux
+            arch_tag: x64
+            artifact: xsxk-nuist-linux-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: |
+          uv python install
+          uv sync --frozen
+          uv pip install pyinstaller
+
+      - name: Build standalone binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run pyinstaller --noconfirm --clean xsxk-nuist.spec
+          mkdir -p dist/release
+          if [[ "${{ matrix.os_tag }}" == "windows" ]]; then
+            src="dist/xsxk-nuist.exe"
+            out="dist/release/${{ matrix.artifact }}"
+          else
+            src="dist/xsxk-nuist"
+            out="dist/release/${{ matrix.artifact }}"
+            chmod +x "$src"
+          fi
+          cp "$src" "$out"
+          ls -lh dist/release
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/release/${{ matrix.artifact }}
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Prepare assets
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release
+          find release-assets -type f -print
+          find release-assets -type f -exec cp {} dist/release/ \;
+          ls -lah dist/release
+          chmod +x dist/release/xsxk-nuist-linux-x64 dist/release/xsxk-nuist-macos-arm64 dist/release/xsxk-nuist-macos-x64 || true
+
+      - name: Resolve tag
+        id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.tag }}" ]]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/release/xsxk-nuist-windows-x64.exe
+            dist/release/xsxk-nuist-macos-arm64
+            dist/release/xsxk-nuist-macos-x64
+            dist/release/xsxk-nuist-linux-x64
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

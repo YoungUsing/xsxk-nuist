@@ -107,3 +107,34 @@ uv run python scripts/live_smoke.py
 ```powershell
 uv run python -m unittest discover -s tests -v
 ```
+
+## 独立程序（Windows / macOS / Linux）
+
+发布页可下载各平台单文件可执行程序（无需安装 Python）：
+
+1. 打开 [Releases](https://github.com/YoungUsing/xsxk-nuist/releases)
+2. 下载对应平台文件并运行
+   - Windows: `xsxk-nuist-windows-x64.exe`
+   - macOS Apple Silicon: `xsxk-nuist-macos-arm64`
+   - macOS Intel: `xsxk-nuist-macos-x64`
+   - Linux x64: `xsxk-nuist-linux-x64`
+3. 浏览器访问 `http://127.0.0.1:5000`
+
+本地自行打包：
+
+```powershell
+# Windows
+.\scripts\build_standalone.ps1
+```
+
+```bash
+# macOS / Linux
+bash scripts/build_standalone.sh
+```
+
+打标签后 GitHub Actions 会自动构建并发布：
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```

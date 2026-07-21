@@ -2,7 +2,9 @@ import logging
 import os
 import re
 import secrets
+import sys
 import threading
+from pathlib import Path
 from typing import Any, Optional
 
 from flask import Flask, jsonify, render_template, request, session
@@ -26,7 +28,18 @@ from nuist_xsxk_api import (
 from queue_manager import QueueManager
 
 
-app = Flask(__name__)
+def _app_root() -> Path:
+    """Project root, or PyInstaller extraction dir when frozen."""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(getattr(sys, "_MEIPASS"))
+    return Path(__file__).resolve().parent
+
+
+app = Flask(
+    __name__,
+    template_folder=str(_app_root() / "templates"),
+    static_folder=None,
+)
 app.secret_key = os.environ.get("XSXK_SECRET_KEY") or secrets.token_hex(32)
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,

@@ -8,6 +8,7 @@ from flask import Flask, jsonify, render_template, request, session
 from captcha import solve_captcha
 from nuist_xsxk_api import (
     SUPPORTED_TEACHING_CLASS_TYPES,
+    XsxkTransport,
     addClass,
     deleteClass,
     getCaptcha,
@@ -15,6 +16,8 @@ from nuist_xsxk_api import (
     getTeachingClassTypes,
     login,
     refreshBatchList,
+    reset_transport,
+    use_transport,
 )
 from queue_manager import QueueManager
 
@@ -31,6 +34,38 @@ _auth_contexts: dict[str, dict[str, Any]] = {}
 _auth_lock = threading.RLock()
 
 
+def _boolish(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on", "vpn", "webvpn"}
+    return False
+
+
+def _build_transport(use_vpn: bool = False) -> XsxkTransport:
+    return XsxkTransport(use_vpn=use_vpn)
+
+
+def _activate_context_transport(context: Optional[dict[str, Any]]):
+    if not context:
+        return use_transport(None)
+    transport = context.get("transport")
+    if not isinstance(transport, XsxkTransport):
+        transport = _build_transport(False)
+        context["transport"] = transport
+    return use_transport(transport)
+
+
+def _call_with_context(context: Optional[dict[str, Any]], func, *args, **kwargs):
+    token = _activate_context_transport(context)
+    try:
+        return func(*args, **kwargs)
+    finally:
+        reset_transport(token)
+
+
 def _json_object() -> Optional[dict[str, Any]]:
     data = request.get_json(silent=True)
     return data if isinstance(data, dict) else None
@@ -44,9 +79,19 @@ def _auth_context() -> Optional[dict[str, Any]]:
         return _auth_contexts.get(sid)
 
 
-def _set_auth_context(token: str, student: dict[str, Any]) -> dict[str, Any]:
+def _set_auth_context(
+    token: str,
+    student: dict[str, Any],
+    transport: Optional[XsxkTransport] = None,
+) -> dict[str, Any]:
     sid = secrets.token_urlsafe(24)
-    context = {"token": token, "student": _student_view(student), "categories": {}}
+    context = {
+        "token": token,
+        "student": _student_view(student),
+        "categories": {},
+        "transport": transport or _build_transport(False),
+        "use_vpn": bool(getattr(transport, "use_vpn", False)),
+    }
     with _auth_lock:
         previous = session.get("sid")
         if isinstance(previous, str):
@@ -135,7 +180,12 @@ def index():
 
 @app.route("/api/server_time", methods=["GET"])
 def api_server_time():
-    snapshot = queue_manager.clock.snapshot(force=True)
+    context = _auth_context()
+    token = _activate_context_transport(context)
+    try:
+        snapshot = queue_manager.clock.snapshot(force=True)
+    finally:
+        reset_transport(token)
     if not snapshot["success"]:
         return jsonify({"success": False, "error": "获取服务器时间失败"}), 502
     return jsonify(snapshot)
@@ -143,19 +193,27 @@ def api_server_time():
 
 @app.route("/api/captcha", methods=["POST"])
 def api_captcha():
+    data = _json_object() or {}
+    use_vpn = _boolish(data.get("useVpn") or data.get("use_vpn"))
+    transport = _build_transport(use_vpn)
+    token = use_transport(transport)
     try:
         captcha_data, uuid = getCaptcha()
         session["captcha_uuid"] = uuid
+        session["pending_use_vpn"] = use_vpn
         recognized = solve_captcha(captcha_data)
         return jsonify(
             {
                 "success": True,
                 "captcha": captcha_data,
                 "recognized": recognized,
+                "use_vpn": use_vpn,
             }
         )
     except Exception as exc:
         return jsonify({"success": False, "error": str(exc)}), 502
+    finally:
+        reset_transport(token)
 
 
 @app.route("/api/login", methods=["POST"])
@@ -167,21 +225,37 @@ def api_login():
     password = data.get("password")
     captcha_text = data.get("captcha")
     captcha_uuid = session.get("captcha_uuid")
+    use_vpn = _boolish(
+        data.get("useVpn") if "useVpn" in data else session.get("pending_use_vpn")
+    )
     if not all(
         isinstance(value, str) and value.strip()
         for value in (loginname, password, captcha_text, captcha_uuid)
     ):
         return jsonify({"success": False, "error": "登录参数不完整"}), 400
+    transport = _build_transport(use_vpn)
+    token = use_transport(transport)
     try:
+        if use_vpn:
+            try:
+                transport.establish_vpn(loginname.strip(), password)
+            except Exception as exc:
+                raise ConnectionError(f"WebVPN 登录失败: {exc}") from exc
         login_result = login(loginname.strip(), password, captcha_text.strip(), captcha_uuid)
-        token = login_result.get("token")
+        auth_token = login_result.get("token")
         student = login_result.get("student")
-        if not isinstance(token, str) or not isinstance(student, dict):
+        if not isinstance(auth_token, str) or not isinstance(student, dict):
             raise ValueError("登录响应缺少令牌或学生信息")
-        context = _set_auth_context(token, student)
+        context = _set_auth_context(auth_token, student, transport=transport)
         session.pop("captcha_uuid", None)
+        session.pop("pending_use_vpn", None)
         return jsonify(
-            {"success": True, "data": {"student": context["student"]}}
+            {
+                "success": True,
+                "data": {"student": context["student"], "use_vpn": use_vpn},
+                "student": context["student"],
+                "use_vpn": use_vpn,
+            }
         )
     except Exception as exc:
         message = str(exc)
@@ -196,6 +270,8 @@ def api_login():
             ),
             401,
         )
+    finally:
+        reset_transport(token)
 
 
 @app.route("/api/status", methods=["GET"])
@@ -203,7 +279,13 @@ def api_status():
     context = _auth_context()
     if not context or not _owner(context):
         return jsonify({"logged_in": False})
-    return jsonify({"logged_in": True, "student": context["student"]})
+    return jsonify(
+        {
+            "logged_in": True,
+            "student": context["student"],
+            "use_vpn": bool(context.get("use_vpn")),
+        }
+    )
 
 
 @app.route("/api/refresh_batch", methods=["POST"])
@@ -220,11 +302,13 @@ def api_refresh_batch():
     if not _find_batch(context, batch_id):
         return jsonify({"success": False, "error": "批次不存在"}), 400
 
-    result = refreshBatchList(context["token"], batch_id)
+    result = _call_with_context(context, refreshBatchList, context["token"], batch_id)
     if not result.get("success"):
         return jsonify(result), 502
     try:
-        categories = getTeachingClassTypes(context["token"], batch_id)
+        categories = _call_with_context(
+            context, getTeachingClassTypes, context["token"], batch_id
+        )
     except Exception as exc:
         return (
             jsonify({"success": False, "error": str(exc), "teachingClassTypes": []}),
@@ -263,7 +347,9 @@ def api_courses():
     if page_number is None or page_size is None:
         return jsonify({"success": False, "error": "分页参数无效"}), 400
 
-    courses = getList(context["token"], batch_id, class_type, page_number, page_size)
+    courses = _call_with_context(
+        context, getList, context["token"], batch_id, class_type, page_number, page_size
+    )
     if courses is None:
         return jsonify({"success": False, "error": "请求课程列表失败"}), 502
     if courses.get("code") != 200:
@@ -285,7 +371,7 @@ def api_add_course():
     values = [data.get(key) for key in ("batchId", "clazzType", "clazzId", "secretVal")]
     if not all(isinstance(value, str) and value for value in values):
         return jsonify({"success": False, "error": "选课参数不完整"}), 400
-    result = addClass(context["token"], *values)
+    result = _call_with_context(context, addClass, context["token"], *values)
     status = 200 if result.get("submitted") else 409
     return jsonify(result), status
 
@@ -319,7 +405,9 @@ def api_delete_course():
     }
     if class_type not in allowed:
         return jsonify({"success": False, "error": "课程类别不可用"}), 400
-    result = deleteClass(context["token"], batch_id, class_type, clazz_id, secret_val)
+    result = _call_with_context(
+        context, deleteClass, context["token"], batch_id, class_type, clazz_id, secret_val
+    )
     status = 200 if result.get("submitted") else 409
     return jsonify(result), status
 
@@ -374,6 +462,7 @@ def api_queue():
             max_attempts=max_attempts,
             min_interval_ms=min_interval,
             max_interval_ms=max_interval,
+            transport=context.get("transport"),
         )
     except ValueError as exc:
         return jsonify({"success": False, "error": str(exc)}), 409

@@ -91,6 +91,10 @@
                             <button type="submit" class="btn btn-primary w-100" id="loginBtn">登录</button>
                         </div>
                     </div>
+                    <div class="form-check mt-2">
+                        <input class="form-check-input" type="checkbox" id="useVpnCheckbox">
+                        <label class="form-check-label" for="useVpnCheckbox">通过 WebVPN 访问（校外）</label>
+                    </div>
                 </form>
             </div>
         </section>
@@ -232,6 +236,7 @@
     <script>
         const state = {
             student: null,
+            useVpn: false,
             batches: [],
             categories: [],
             selectedType: null,
@@ -319,7 +324,13 @@
         async function loadCaptcha() {
             const input = document.getElementById('captchaInput');
             try {
-                const { data } = await apiFetch('/api/captcha', { method: 'POST' });
+                const useVpn = document.getElementById('useVpnCheckbox')?.checked || false;
+                state.useVpn = useVpn;
+                const { data } = await apiFetch('/api/captcha', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ useVpn })
+                });
                 if (!data.success) throw new Error(data.error || '验证码获取失败');
                 document.getElementById('captchaImg').src = data.captcha;
                 input.value = data.recognized || '';
@@ -429,7 +440,9 @@
                     return;
                 }
                 state.student = data.student;
-                document.getElementById('loginStatusText').textContent = `已登录：${data.student.XM} (${data.student.XH})`;
+                state.useVpn = !!(data.use_vpn ?? data.data?.use_vpn);
+                const vpnTag = state.useVpn ? ' · WebVPN' : '';
+                document.getElementById('loginStatusText').textContent = `已登录：${data.student.XM} (${data.student.XH})${vpnTag}`;
                 document.getElementById('logoutBtn').hidden = false;
                 document.getElementById('loginCard').hidden = true;
                 document.getElementById('mainPanel').hidden = false;
@@ -458,7 +471,8 @@
             const payload = {
                 loginname: document.getElementById('loginname').value.trim(),
                 password: document.getElementById('password').value,
-                captcha: document.getElementById('captchaInput').value.trim()
+                captcha: document.getElementById('captchaInput').value.trim(),
+                useVpn: document.getElementById('useVpnCheckbox')?.checked || false
             };
             const { data } = await apiFetch('/api/login', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -788,6 +802,7 @@
         document.getElementById('logoutCancelJobsBtn').addEventListener('click', () => performLogout('cancel'));
         document.getElementById('logoutKeepJobsBtn').addEventListener('click', () => performLogout('keep'));
         document.getElementById('confirmWithdrawBtn').addEventListener('click', confirmWithdrawal);
+        document.getElementById('useVpnCheckbox').addEventListener('change', () => loadCaptcha());
         document.getElementById('loginForm').addEventListener('submit', async event => {
             event.preventDefault();
             const button = document.getElementById('loginBtn');

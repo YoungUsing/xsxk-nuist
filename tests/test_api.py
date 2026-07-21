@@ -2,6 +2,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 import nuist_xsxk_api as api
+from nuist_xsxk_api import XsxkTransport, use_transport, reset_transport
+from vpnlogin import NuistVPNClient
 
 
 def response(status=200, body=None, text=""):
@@ -15,47 +17,51 @@ def response(status=200, body=None, text=""):
 
 
 class ApiTests(unittest.TestCase):
-    @patch("nuist_xsxk_api.requests.post")
-    def test_get_list_forwards_page_and_filter(self, post):
-        post.return_value = response(body={"code": 200, "data": {"rows": []}})
+    @patch("nuist_xsxk_api.requests.Session.request")
+    def test_get_list_forwards_page_and_filter(self, request):
+        request.return_value = response(body={"code": 200, "data": {"rows": []}})
         result = api.getList("token", "batch", "XGKC", 3, 20, "clazz")
         self.assertEqual(result["code"], 200)
-        kwargs = post.call_args.kwargs
+        args, kwargs = request.call_args
+        self.assertEqual(args[0], "POST")
+        self.assertTrue(args[1].endswith("/elective/clazz/list"))
         self.assertEqual(kwargs["headers"]["batchid"], "batch")
         self.assertEqual(kwargs["json"]["pageNumber"], 3)
         self.assertEqual(kwargs["json"]["pageSize"], 20)
         self.assertEqual(kwargs["json"]["JXBID"], "clazz")
 
-    @patch("nuist_xsxk_api.requests.post")
+    @patch("nuist_xsxk_api.requests.Session.request")
     def test_add_class_uses_batch_header_and_business_code(self, post):
         post.return_value = response(body={"code": 500, "msg": "本轮次选课暂未开始"})
         result = api.addClass("token", "batch", "XGKC", "clazz", "secret")
         self.assertFalse(result["submitted"])
         self.assertTrue(result["retryable"])
         self.assertEqual(post.call_args.kwargs["headers"]["batchid"], "batch")
+        self.assertTrue(post.call_args.args[1].endswith("/elective/clazz/add"))
         self.assertNotIn("params", post.call_args.kwargs)
 
-    @patch("nuist_xsxk_api.requests.post")
+    @patch("nuist_xsxk_api.requests.Session.request")
     def test_add_class_rejects_http_200_business_failure(self, post):
         post.return_value = response(body={"code": 500, "msg": "容量不足"})
         result = api.addClass("token", "batch", "XGKC", "clazz", "secret")
         self.assertFalse(result["success"])
         self.assertFalse(result["retryable"])
 
-    @patch("nuist_xsxk_api.requests.post")
+    @patch("nuist_xsxk_api.requests.Session.request")
     def test_delete_class_uses_expected_endpoint_and_payload(self, post):
         post.return_value = response(body={"code": 200, "msg": "已进入退选队列"})
         result = api.deleteClass("token", "batch", "XGKC", "clazz", "secret")
         self.assertTrue(result["submitted"])
         args, kwargs = post.call_args
-        self.assertTrue(args[0].endswith("/elective/clazz/del"))
+        self.assertEqual(args[0], "POST")
+        self.assertTrue(args[1].endswith("/elective/clazz/del"))
         self.assertEqual(kwargs["headers"]["batchid"], "batch")
         self.assertEqual(
             kwargs["data"],
             {"clazzType": "XGKC", "clazzId": "clazz", "secretVal": "secret"},
         )
 
-    @patch("nuist_xsxk_api.requests.post")
+    @patch("nuist_xsxk_api.requests.Session.request")
     def test_delete_class_rejects_business_failure(self, post):
         post.return_value = response(body={"code": 500, "msg": "当前不可退选"})
         result = api.deleteClass("token", "batch", "XGKC", "clazz", "secret")
@@ -63,7 +69,7 @@ class ApiTests(unittest.TestCase):
         self.assertFalse(result["submitted"])
         self.assertEqual(result["message"], "当前不可退选")
 
-    @patch("nuist_xsxk_api.requests.get")
+    @patch("nuist_xsxk_api.requests.Session.request")
     def test_teaching_class_types_parse_current_batch(self, get):
         html = '''<script>grablessonsVue.lcParam.currentBatch = {
           "code":"batch","menuList":[
@@ -72,7 +78,48 @@ class ApiTests(unittest.TestCase):
           ]};</script>'''
         get.return_value = response(body={}, text=html)
         result = api.getTeachingClassTypes("token", "batch")
+        self.assertEqual(get.call_args.args[0], "GET")
         self.assertEqual(result, [{"teachingClassType": "XGKC", "displayName": "通识选修课"}])
+
+
+    def test_transport_webvpn_url_and_headers(self):
+        transport = XsxkTransport(use_vpn=True)
+        self.assertTrue(transport.url("/auth/captcha").endswith("/auth/captcha?enlink-vpn"))
+        self.assertIn("client.vpn.nuist.edu.cn", transport.url("/auth/login"))
+        token = use_transport(transport)
+        try:
+            headers = api._browser_headers()
+            self.assertIn("client.vpn.nuist.edu.cn", headers["Origin"])
+            self.assertIn("/elective/index.html", headers["Referer"])
+        finally:
+            reset_transport(token)
+
+    def test_transport_direct_url(self):
+        transport = XsxkTransport(use_vpn=False)
+        self.assertEqual(transport.url("/web/now"), "https://xsxk.nuist.edu.cn/xsxk/web/now")
+
+    @patch("vpnlogin.NuistVPNClient.login_and_get_cookies", return_value={"sid": "vpn"})
+    def test_establish_vpn_sets_cookies(self, login_cookies):
+        transport = XsxkTransport(use_vpn=True)
+        with patch.object(transport.session, "get", return_value=response(body={})) as get:
+            transport.establish_vpn("user", "pass")
+        login_cookies.assert_called_once()
+        self.assertEqual(transport.session.cookies.get("sid"), "vpn")
+        get.assert_called_once()
+
+    @patch("nuist_xsxk_api.requests.Session.request")
+    def test_delete_class_uses_active_transport_url(self, request):
+        request.return_value = response(body={"code": 200, "msg": "已进入退选队列"})
+        transport = XsxkTransport(use_vpn=True)
+        token = use_transport(transport)
+        try:
+            result = api.deleteClass("token", "batch", "XGKC", "clazz", "secret")
+        finally:
+            reset_transport(token)
+        self.assertTrue(result["submitted"])
+        args, kwargs = request.call_args
+        self.assertEqual(args[0], "POST")
+        self.assertTrue(args[1].endswith("/elective/clazz/del?enlink-vpn"))
 
 
 if __name__ == "__main__":

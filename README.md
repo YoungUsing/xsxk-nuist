@@ -11,6 +11,16 @@ uv run python main.py
 
 默认由 Waitress WSGI 服务器监听 `http://127.0.0.1:5000`。可通过 `FLASK_HOST`、`FLASK_PORT` 和 `WAITRESS_THREADS` 调整监听地址、端口和线程数。长期运行前建议设置随机且稳定的 `XSXK_SECRET_KEY`。
 
+## WebVPN（校外）
+
+登录页可勾选「通过 WebVPN 访问（校外）」：
+
+1. 先走 `client.vpn.nuist.edu.cn` SSO（AES-128-CBC 密码提交）
+2. 再经 WebVPN 前缀访问选课接口（路径追加 `?enlink-vpn`）
+3. 登录态会绑定该传输通道，课程查询、选课、退选、队列任务都复用同一会话
+
+校内直连时无需勾选。WebVPN 链路参考并适配了 [airline233/nuist-xsxk](https://github.com/airline233/nuist-xsxk) 的实现。
+
 ## 定时任务
 
 任务由 Flask 进程执行，因此刷新或关闭页面不会取消任务。关闭或重启 Flask 会清空全部任务，登录令牌和教学班安全参数不会写入磁盘。

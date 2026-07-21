@@ -13,6 +13,8 @@ from nuist_xsxk_api import (
     getList,
     getSelectedClasses,
     getSRVTime,
+    reset_transport,
+    use_transport,
 )
 
 
@@ -111,6 +113,14 @@ class QueueManager:
         self._thread: Optional[threading.Thread] = None
         self._stopping = False
 
+    def _with_job_transport(self, job: dict[str, Any], func, *args, **kwargs):
+        transport = job.get("transport")
+        token = use_transport(transport) if transport is not None else use_transport(None)
+        try:
+            return func(*args, **kwargs)
+        finally:
+            reset_transport(token)
+
     @staticmethod
     def _parse_start_time(value: str) -> int:
         try:
@@ -146,6 +156,7 @@ class QueueManager:
         max_attempts: int,
         min_interval_ms: int,
         max_interval_ms: int,
+        transport: Any = None,
     ) -> dict[str, Any]:
         start_time = self._parse_start_time(batch_begin_time)
         with self._condition:
@@ -170,6 +181,7 @@ class QueueManager:
                 "id": job_id,
                 "owner": owner,
                 "auth_token": auth_token,
+                "transport": transport,
                 "secret_val": secret_val,
                 "batchId": batch_id,
                 "clazzType": clazz_type,
@@ -304,7 +316,21 @@ class QueueManager:
         next_sync = 0.0
         while True:
             if time.monotonic() >= next_sync:
-                self.clock.sync(force=True)
+                # Prefer an active job transport so WebVPN sessions can sync off-campus.
+                sample_transport = None
+                with self._condition:
+                    for job in self._jobs.values():
+                        if job.get("transport") is not None and job["status"] in ACTIVE_STATES:
+                            sample_transport = job.get("transport")
+                            break
+                if sample_transport is not None:
+                    token = use_transport(sample_transport)
+                    try:
+                        self.clock.sync(force=True)
+                    finally:
+                        reset_transport(token)
+                else:
+                    self.clock.sync(force=True)
                 next_sync = time.monotonic() + 30
             with self._condition:
                 if self._stopping:
@@ -340,7 +366,7 @@ class QueueManager:
                 job["clazzType"],
                 job["clazzId"],
             )
-        result = self._course_getter(args[0], args[1], args[2], 1, 20, args[3])
+        result = self._with_job_transport(job, self._course_getter, args[0], args[1], args[2], 1, 20, args[3])
         match = findClassById(result, args[3]) if result else None
         with self._condition:
             job = self._jobs.get(job_id)
@@ -371,7 +397,7 @@ class QueueManager:
                 job["clazzId"],
                 job["secret_val"],
             )
-        result = self._submitter(*args)
+        result = self._with_job_transport(job, self._submitter, *args)
         with self._condition:
             job = self._jobs.get(job_id)
             if not job or job["status"] != "submitting":
@@ -408,7 +434,7 @@ class QueueManager:
             if not job or job["status"] != "submitted":
                 return
             token, batch_id, clazz_id = job["auth_token"], job["batchId"], job["clazzId"]
-        result = self._selected_getter(token, batch_id)
+        result = self._with_job_transport(job, self._selected_getter, token, batch_id)
         with self._condition:
             job = self._jobs.get(job_id)
             if not job or job["status"] != "submitted":

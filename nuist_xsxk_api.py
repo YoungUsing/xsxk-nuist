@@ -2,15 +2,21 @@ import base64
 import json
 import re
 import time
+from contextvars import ContextVar
 from typing import Any, Optional, Tuple
 
 import requests
 from Crypto.Cipher import AES
 from Crypto.Util.Padding import pad
 
+from vpnlogin import DEFAULT_WEBVPN_PREFIX, NuistVPNClient
 
-BASE_URL = "https://xsxk.nuist.edu.cn/xsxk"
+
+DIRECT_BASE_URL = "https://xsxk.nuist.edu.cn/xsxk"
+WEBVPN_BASE_URL = DEFAULT_WEBVPN_PREFIX
+BASE_URL = DIRECT_BASE_URL
 REQUEST_TIMEOUT = 10
+_transport: ContextVar[Optional["XsxkTransport"]] = ContextVar("xsxk_transport", default=None)
 SUPPORTED_TEACHING_CLASS_TYPES = {
     "XGKC",
     "FANKC",
@@ -24,7 +30,55 @@ RETRYABLE_MESSAGES = ("暂未开始", "系统繁忙", "稍后", "队列拥堵", 
 AUTH_MESSAGES = ("未登录", "登录失效", "认证失败", "token失效", "token过期")
 
 
+class XsxkTransport:
+    """HTTP transport for direct campus access or WebVPN."""
+
+    def __init__(self, use_vpn: bool = False, session: Optional[requests.Session] = None) -> None:
+        self.use_vpn = bool(use_vpn)
+        self.base_url = WEBVPN_BASE_URL if self.use_vpn else DIRECT_BASE_URL
+        self.session = session or requests.Session()
+        self.vpn_client: Optional[NuistVPNClient] = None
+
+    def url(self, path: str) -> str:
+        path = path if path.startswith("/") else f"/{path}"
+        if self.use_vpn:
+            return f"{self.base_url}{path}?enlink-vpn"
+        return f"{self.base_url}{path}"
+
+    def request(self, method: str, path: str, **kwargs: Any) -> requests.Response:
+        kwargs.setdefault("timeout", REQUEST_TIMEOUT)
+        return self.session.request(method, self.url(path), **kwargs)
+
+    def get(self, path: str, **kwargs: Any) -> requests.Response:
+        return self.request("GET", path, **kwargs)
+
+    def post(self, path: str, **kwargs: Any) -> requests.Response:
+        return self.request("POST", path, **kwargs)
+
+    def establish_vpn(self, username: str, password: str) -> None:
+        client = NuistVPNClient(username=username, password=password)
+        cookies = client.login_and_get_cookies()
+        self.session.cookies.update(cookies)
+        self.vpn_client = client
+        self.session.get(self.base_url, timeout=REQUEST_TIMEOUT)
+
+
+def get_transport() -> XsxkTransport:
+    current = _transport.get()
+    return current if current is not None else XsxkTransport(use_vpn=False)
+
+
+def use_transport(transport: Optional[XsxkTransport]):
+    return _transport.set(transport)
+
+
+def reset_transport(token) -> None:
+    _transport.reset(token)
+
+
 def _browser_headers() -> dict[str, str]:
+    transport = get_transport()
+    origin = transport.base_url.rsplit("/xsxk", 1)[0]
     return {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -32,8 +86,8 @@ def _browser_headers() -> dict[str, str]:
         ),
         "Accept": "application/json, text/plain, */*",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-        "Origin": "https://xsxk.nuist.edu.cn",
-        "Referer": f"{BASE_URL}/elective/index.html",
+        "Origin": origin,
+        "Referer": f"{transport.base_url}/elective/index.html",
     }
 
 
@@ -47,7 +101,7 @@ def _safe_json(response: requests.Response) -> Optional[dict[str, Any]]:
 
 def getSRVTime() -> Tuple[Optional[int], Optional[int]]:
     try:
-        response = requests.post(f"{BASE_URL}/web/now", timeout=REQUEST_TIMEOUT)
+        response = get_transport().post("/web/now")
         response.raise_for_status()
         result = _safe_json(response)
         if not result or result.get("code") != 200:
@@ -64,7 +118,7 @@ def getSRVTime() -> Tuple[Optional[int], Optional[int]]:
 
 def getCaptcha() -> tuple[str, str]:
     try:
-        response = requests.post(f"{BASE_URL}/auth/captcha", timeout=REQUEST_TIMEOUT)
+        response = get_transport().post("/auth/captcha")
         response.raise_for_status()
     except requests.RequestException as exc:
         raise ConnectionError(f"获取验证码失败: {exc}") from exc
@@ -95,9 +149,7 @@ def get_aes_key() -> str:
     headers = _browser_headers()
     headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
     try:
-        response = requests.get(
-            f"{BASE_URL}/profile/index.html", headers=headers, timeout=REQUEST_TIMEOUT
-        )
+        response = get_transport().get("/profile/index.html", headers=headers)
         response.raise_for_status()
     except requests.RequestException as exc:
         raise ConnectionError(f"获取 AES 密钥失败: {exc}") from exc
@@ -125,11 +177,9 @@ def login(loginname: str, password: str, captcha: str, uuid: str) -> dict[str, A
     }
     headers = _browser_headers()
     headers["Content-Type"] = "application/x-www-form-urlencoded"
-    headers["Referer"] = f"{BASE_URL}/profile/index.html"
+    headers["Referer"] = f"{get_transport().base_url}/profile/index.html"
     try:
-        response = requests.post(
-            f"{BASE_URL}/auth/login", headers=headers, data=data, timeout=REQUEST_TIMEOUT
-        )
+        response = get_transport().post("/auth/login", headers=headers, data=data)
         response.raise_for_status()
     except requests.RequestException as exc:
         raise ConnectionError(f"登录请求失败: {exc}") from exc
@@ -154,11 +204,10 @@ def refreshBatchList(auth_token: str, batch_id: str) -> dict[str, Any]:
         }
     )
     try:
-        response = requests.post(
-            f"{BASE_URL}/elective/user",
+        response = get_transport().post(
+            "/elective/user",
             headers=headers,
             data={"batchId": batch_id},
-            timeout=REQUEST_TIMEOUT,
         )
     except requests.RequestException as exc:
         return {"success": False, "error": f"刷新批次失败: {exc}"}
@@ -207,11 +256,10 @@ def getList(
     if clazz_id:
         payload["JXBID"] = clazz_id
     try:
-        response = requests.post(
-            f"{BASE_URL}/elective/clazz/list",
+        response = get_transport().post(
+            "/elective/clazz/list",
             headers=headers,
             json=payload,
-            timeout=REQUEST_TIMEOUT,
         )
         response.raise_for_status()
     except requests.RequestException:
@@ -277,11 +325,10 @@ def addClass(
     )
     data = {"clazzType": clazz_type, "clazzId": clazz_id, "secretVal": secret_val}
     try:
-        response = requests.post(
-            f"{BASE_URL}/elective/clazz/add",
+        response = get_transport().post(
+            "/elective/clazz/add",
             headers=headers,
             data=data,
-            timeout=REQUEST_TIMEOUT,
         )
     except requests.RequestException as exc:
         return {
@@ -314,11 +361,10 @@ def deleteClass(
     )
     data = {"clazzType": clazz_type, "clazzId": clazz_id, "secretVal": secret_val}
     try:
-        response = requests.post(
-            f"{BASE_URL}/elective/clazz/del",
+        response = get_transport().post(
+            "/elective/clazz/del",
             headers=headers,
             data=data,
-            timeout=REQUEST_TIMEOUT,
         )
     except requests.RequestException as exc:
         return {
@@ -344,8 +390,8 @@ def getSelectedClasses(authorization: str, batchid: str) -> dict[str, Any]:
         }
     )
     try:
-        response = requests.post(
-            f"{BASE_URL}/elective/select", headers=headers, data={}, timeout=REQUEST_TIMEOUT
+        response = get_transport().post(
+            "/elective/select", headers=headers, data={}
         )
     except requests.RequestException as exc:
         return {
@@ -372,12 +418,11 @@ def getTeachingClassTypes(authorization: str, batchid: str) -> list[dict[str, st
         }
     )
     try:
-        response = requests.get(
-            f"{BASE_URL}/elective/grablessons",
+        response = get_transport().get(
+            "/elective/grablessons",
             headers=headers,
             cookies={"Authorization": authorization},
             params={"batchId": batchid},
-            timeout=REQUEST_TIMEOUT,
         )
         response.raise_for_status()
     except requests.RequestException as exc:

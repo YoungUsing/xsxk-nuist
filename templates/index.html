@@ -76,16 +76,16 @@
                 </div>
             </div>
             <div class="card-body">
-                <form id="loginForm">
+                <form id="loginForm" method="post" action="/api/login" autocomplete="on">
                     <div id="passwordLoginFields">
                         <div class="row g-2 align-items-end">
                             <div class="col-md-4">
                                 <label class="form-label" for="loginname">学号</label>
-                                <input type="text" class="form-control" id="loginname" autocomplete="username" required>
+                                <input type="text" class="form-control" id="loginname" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" required>
                             </div>
                             <div class="col-md-4">
                                 <label class="form-label" for="password">密码</label>
-                                <input type="password" class="form-control" id="password" autocomplete="current-password" required>
+                                <input type="password" class="form-control" id="password" name="password" autocomplete="current-password" required>
                             </div>
                             <div class="col-md-4">
                                 <button type="submit" class="btn btn-primary w-100" id="loginBtn">登录</button>
@@ -96,7 +96,7 @@
                         <div class="row g-2 align-items-end">
                             <div class="col-md-9">
                                 <label class="form-label" for="authTokenInput">Authorization Token</label>
-                                <input type="password" class="form-control" id="authTokenInput" autocomplete="off" placeholder="从浏览器 Cookie / 请求头复制 Authorization">
+                                <input type="password" class="form-control" id="authTokenInput" name="authorization" autocomplete="off" data-1p-ignore data-lpignore="true" data-form-type="other" placeholder="从浏览器 Cookie / 请求头复制 Authorization">
                             </div>
                             <div class="col-md-3">
                                 <button type="submit" class="btn btn-primary w-100" id="tokenLoginBtn">Token 登录</button>
@@ -105,11 +105,11 @@
                         <div id="tokenVpnFields" class="row g-2 mt-2" hidden>
                             <div class="col-md-6">
                                 <label class="form-label" for="tokenLoginname">学号（WebVPN）</label>
-                                <input type="text" class="form-control" id="tokenLoginname" autocomplete="username">
+                                <input type="text" class="form-control" id="tokenLoginname" name="vpn_username" autocomplete="section-vpn username" autocapitalize="off" spellcheck="false">
                             </div>
                             <div class="col-md-6">
                                 <label class="form-label" for="tokenPassword">密码（WebVPN）</label>
-                                <input type="password" class="form-control" id="tokenPassword" autocomplete="current-password">
+                                <input type="password" class="form-control" id="tokenPassword" name="vpn_password" autocomplete="section-vpn current-password">
                             </div>
                         </div>
                     </div>
@@ -272,8 +272,10 @@
                         </div>
                     </div>
                     <div id="switchVpnCreds" hidden>
+                        <label class="form-label" for="switchVpnUsername">学号</label>
+                        <input type="text" class="form-control mb-2" id="switchVpnUsername" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" readonly>
                         <label class="form-label" for="switchVpnPassword">密码</label>
-                        <input type="password" class="form-control" id="switchVpnPassword" autocomplete="current-password">
+                        <input type="password" class="form-control" id="switchVpnPassword" name="password" autocomplete="current-password">
                     </div>
                 </div>
                 <div class="modal-footer">
@@ -527,6 +529,8 @@
             const channels = state.channels || [];
             document.getElementById('switchChannelDirect').checked = channels.includes('direct');
             document.getElementById('switchChannelVpn').checked = channels.includes('vpn');
+            const xh = (state.student && state.student.XH) || document.getElementById('loginname').value || '';
+            document.getElementById('switchVpnUsername').value = xh;
             updateSwitchPasswordVisibility();
         }
 
@@ -587,7 +591,7 @@
             stopQueuePolling();
         }
 
-        function setLoginMode(mode) {
+                function setLoginMode(mode) {
             state.loginMode = mode === 'token' ? 'token' : 'password';
             const isToken = state.loginMode === 'token';
             document.getElementById('passwordLoginFields').hidden = isToken;
@@ -597,6 +601,10 @@
             document.getElementById('loginname').required = !isToken;
             document.getElementById('password').required = !isToken;
             document.getElementById('authTokenInput').required = isToken;
+            document.getElementById('loginname').autocomplete = isToken ? 'off' : 'username';
+            document.getElementById('password').autocomplete = isToken ? 'off' : 'current-password';
+            document.getElementById('tokenLoginname').autocomplete = isToken ? 'section-vpn username' : 'off';
+            document.getElementById('tokenPassword').autocomplete = isToken ? 'section-vpn current-password' : 'off';
             updateTokenVpnFields();
         }
 

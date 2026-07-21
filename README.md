@@ -123,13 +123,13 @@ uv run python -m unittest discover -s tests -v
 本地自行打包：
 
 ```powershell
-# Windows
-.\scripts\build_standalone.ps1
+# Windows（仓库根目录）
+.\build.ps1
 ```
 
 ```bash
-# macOS / Linux
-bash scripts/build_standalone.sh
+# macOS / Linux（仓库根目录）
+bash build.sh
 ```
 
 打标签后 GitHub Actions 会自动构建并发布：

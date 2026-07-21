@@ -123,6 +123,12 @@ def getCaptcha() -> tuple[str, str]:
     except requests.RequestException as exc:
         raise ConnectionError(f"获取验证码失败: {exc}") from exc
 
+    content_type = (response.headers.get("Content-Type") or "").lower()
+    body_prefix = (response.text or "")[:80].lstrip().lower()
+    if "text/html" in content_type or body_prefix.startswith("<!doctype") or body_prefix.startswith("<html"):
+        vpn_hint = "（若使用 WebVPN，请先完成 VPN 登录再获取验证码）" if get_transport().use_vpn else ""
+        raise ValueError(f"验证码接口返回了网页而非 JSON{vpn_hint}")
+
     result = _safe_json(response)
     if not result:
         raise ValueError("验证码响应不是有效 JSON")
@@ -133,6 +139,9 @@ def getCaptcha() -> tuple[str, str]:
     uuid = data.get("uuid")
     if not isinstance(captcha, str) or not captcha or not isinstance(uuid, str) or not uuid:
         raise ValueError("验证码响应缺少图片或 UUID")
+    # data URI or raw base64 both accepted by OCR path
+    if "base64" not in captcha.lower() and len(captcha) < 32:
+        raise ValueError("验证码图片数据异常")
     return captcha, uuid
 
 

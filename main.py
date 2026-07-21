@@ -177,6 +177,83 @@ def _valid_int(value: Any, minimum: int, maximum: int) -> Optional[int]:
     return parsed if minimum <= parsed <= maximum else None
 
 
+
+def _auto_login_with_ocr(
+    loginname: str,
+    password: str,
+    *,
+    use_vpn: bool,
+    max_attempts: int = 5,
+) -> tuple[dict[str, Any], XsxkTransport]:
+    """Establish optional WebVPN, then fetch/solve captcha and login locally.
+
+    WebVPN SSO itself needs no captcha; only the course-system login does.
+    """
+    transport = _build_transport(use_vpn)
+    token = use_transport(transport)
+    try:
+        if use_vpn:
+            try:
+                transport.establish_vpn(loginname, password)
+            except Exception as exc:
+                raise ConnectionError(f"WebVPN 登录失败: {exc}") from exc
+
+        last_error: Optional[Exception] = None
+        for attempt in range(1, max_attempts + 1):
+            try:
+                captcha_data, captcha_uuid = getCaptcha()
+            except Exception as exc:
+                last_error = exc
+                logger.warning(
+                    "captcha fetch failed attempt=%s/%s vpn=%s err=%s",
+                    attempt,
+                    max_attempts,
+                    use_vpn,
+                    exc,
+                )
+                continue
+            captcha_text = solve_captcha(captcha_data)
+            if not captcha_text:
+                last_error = RuntimeError("验证码自动识别失败")
+                logger.info(
+                    "captcha ocr empty attempt=%s/%s vpn=%s",
+                    attempt,
+                    max_attempts,
+                    use_vpn,
+                )
+                continue
+            try:
+                login_result = login(loginname, password, captcha_text, captcha_uuid)
+            except Exception as exc:
+                last_error = exc
+                message = str(exc)
+                if "验证码" in message:
+                    logger.info(
+                        "login captcha rejected attempt=%s/%s vpn=%s",
+                        attempt,
+                        max_attempts,
+                        use_vpn,
+                    )
+                    continue
+                raise
+            auth_token = login_result.get("token")
+            student = login_result.get("student")
+            if not isinstance(auth_token, str) or not isinstance(student, dict):
+                raise ValueError("登录响应缺少令牌或学生信息")
+            logger.info(
+                "auto login ok xh=%s vpn=%s attempts=%s",
+                student.get("XH") if isinstance(student, dict) else None,
+                use_vpn,
+                attempt,
+            )
+            return login_result, transport
+        raise RuntimeError(
+            str(last_error) if last_error else "自动登录失败（验证码多次识别未通过）"
+        )
+    finally:
+        reset_transport(token)
+
+
 @app.after_request
 def _log_request(response):
     try:
@@ -222,15 +299,45 @@ def api_server_time():
 
 @app.route("/api/captcha", methods=["POST"])
 def api_captcha():
+    """Fetch captcha.
+
+    WebVPN must be established before /auth/captcha, otherwise the portal returns
+    an HTML error page and OCR fails. Credentials are only used for VPN SSO.
+    """
     data = _json_object() or {}
     use_vpn = _boolish(data.get("useVpn") or data.get("use_vpn"))
     transport = _build_transport(use_vpn)
     token = use_transport(transport)
     try:
+        if use_vpn:
+            username = data.get("loginname") or data.get("username") or data.get("xh")
+            password = data.get("password")
+            if not (
+                isinstance(username, str)
+                and username.strip()
+                and isinstance(password, str)
+                and password
+            ):
+                return (
+                    jsonify(
+                        {
+                            "success": False,
+                            "error": "WebVPN 获取验证码前请先填写学号和密码",
+                            "need_credentials": True,
+                        }
+                    ),
+                    400,
+                )
+            try:
+                transport.establish_vpn(username.strip(), password)
+            except Exception as exc:
+                raise ConnectionError(f"WebVPN 登录失败: {exc}") from exc
         captcha_data, uuid = getCaptcha()
         session["captcha_uuid"] = uuid
         session["pending_use_vpn"] = use_vpn
         recognized = solve_captcha(captcha_data)
+        if not recognized:
+            logger.info("captcha ocr empty use_vpn=%s", use_vpn)
         return jsonify(
             {
                 "success": True,
@@ -240,6 +347,7 @@ def api_captcha():
             }
         )
     except Exception as exc:
+        logger.warning("captcha failed use_vpn=%s err=%s", use_vpn, exc)
         return jsonify({"success": False, "error": str(exc)}), 502
     finally:
         reset_transport(token)
@@ -252,29 +360,22 @@ def api_login():
         return jsonify({"success": False, "error": "请求体必须是 JSON 对象"}), 400
     loginname = data.get("loginname")
     password = data.get("password")
-    captcha_text = data.get("captcha")
-    captcha_uuid = session.get("captcha_uuid")
-    use_vpn = _boolish(
-        data.get("useVpn") if "useVpn" in data else session.get("pending_use_vpn")
-    )
-    if not all(
-        isinstance(value, str) and value.strip()
-        for value in (loginname, password, captcha_text, captcha_uuid)
+    use_vpn = _boolish(data.get("useVpn") if "useVpn" in data else False)
+    if not (
+        isinstance(loginname, str)
+        and loginname.strip()
+        and isinstance(password, str)
+        and password
     ):
-        return jsonify({"success": False, "error": "登录参数不完整"}), 400
-    transport = _build_transport(use_vpn)
-    token = use_transport(transport)
+        return jsonify({"success": False, "error": "请填写学号和密码"}), 400
     try:
-        if use_vpn:
-            try:
-                transport.establish_vpn(loginname.strip(), password)
-            except Exception as exc:
-                raise ConnectionError(f"WebVPN 登录失败: {exc}") from exc
-        login_result = login(loginname.strip(), password, captcha_text.strip(), captcha_uuid)
-        auth_token = login_result.get("token")
-        student = login_result.get("student")
-        if not isinstance(auth_token, str) or not isinstance(student, dict):
-            raise ValueError("登录响应缺少令牌或学生信息")
+        login_result, transport = _auto_login_with_ocr(
+            loginname.strip(),
+            password,
+            use_vpn=use_vpn,
+        )
+        auth_token = login_result["token"]
+        student = login_result["student"]
         context = _set_auth_context(auth_token, student, transport=transport)
         session.pop("captcha_uuid", None)
         session.pop("pending_use_vpn", None)
@@ -293,20 +394,8 @@ def api_login():
         )
     except Exception as exc:
         message = str(exc)
-        captcha_error = "验证码" in message
         logger.warning("login failed mode=password vpn=%s err=%s", use_vpn, message)
-        return (
-            jsonify(
-                {
-                    "success": False,
-                    "error": message,
-                    "captcha_error": captcha_error,
-                }
-            ),
-            401,
-        )
-    finally:
-        reset_transport(token)
+        return jsonify({"success": False, "error": message}), 401
 
 
 @app.route("/api/login_token", methods=["POST"])
@@ -676,23 +765,14 @@ def api_switch_transport():
             }
         )
 
-    transport = _build_transport(use_vpn)
-    token = use_transport(transport)
     try:
-        if use_vpn:
-            try:
-                transport.establish_vpn(loginname, password.strip())
-            except Exception as exc:
-                raise ConnectionError(f"WebVPN 登录失败: {exc}") from exc
-        captcha_data, captcha_uuid = getCaptcha()
-        captcha_text = solve_captcha(captcha_data)
-        if not captcha_text:
-            raise RuntimeError("验证码识别失败，请稍后重试")
-        login_result = login(loginname, password.strip(), captcha_text, captcha_uuid)
-        auth_token = login_result.get("token")
-        new_student = login_result.get("student")
-        if not isinstance(auth_token, str) or not isinstance(new_student, dict):
-            raise ValueError("切换链路后登录响应无效")
+        login_result, transport = _auto_login_with_ocr(
+            loginname,
+            password.strip(),
+            use_vpn=use_vpn,
+        )
+        auth_token = login_result["token"]
+        new_student = login_result["student"]
         context["token"] = auth_token
         context["student"] = _student_view(new_student)
         context["transport"] = transport
@@ -723,8 +803,6 @@ def api_switch_transport():
     except Exception as exc:
         logger.warning("switch transport failed xh=%s vpn=%s err=%s", loginname, use_vpn, exc)
         return jsonify({"success": False, "error": str(exc)}), 502
-    finally:
-        reset_transport(token)
 
 
 @app.route("/api/logout", methods=["POST"])

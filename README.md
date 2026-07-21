@@ -1,6 +1,6 @@
 # xsxk-nuist
 
-南信大选课系统的本地 Web UI，支持自动识别验证码、动态课程类别、课程分页和进程内定时任务。
+南信大选课系统的本地 Web UI，支持本地 OCR 自动处理验证码（界面不展示）、动态课程类别、课程分页和进程内定时任务。
 
 ## 运行
 
@@ -56,9 +56,10 @@ uv run python main.py
 
 登录页可勾选「通过 WebVPN 访问（校外）」：
 
-1. 先走 `client.vpn.nuist.edu.cn` SSO（AES-128-CBC 密码提交）
-2. 再经 WebVPN 前缀访问选课接口（路径追加 `?enlink-vpn`）
-3. 登录态会绑定该传输通道，课程查询、选课、退选、队列任务都复用同一会话
+1. 先走 `client.vpn.nuist.edu.cn` SSO（AES-128-CBC 密码提交，**无需验证码**）
+2. 本地自动拉取选课验证码并 OCR，再登录选课系统
+3. 经 WebVPN 前缀访问选课接口（路径追加 `?enlink-vpn`）
+4. 登录态绑定该传输通道，课程查询、选课、退选、队列任务复用同一会话
 
 校内直连时无需勾选。WebVPN 链路参考并适配了 [airline233/nuist-xsxk](https://github.com/airline233/nuist-xsxk) 的实现。
 

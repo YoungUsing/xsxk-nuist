@@ -126,6 +126,18 @@ class ApiTests(unittest.TestCase):
         finally:
             reset_transport(token)
 
+
+    @patch("nuist_xsxk_api.requests.Session.request")
+    def test_get_captcha_rejects_html(self, request):
+        request.return_value = response(
+            body=None,
+            text="<!DOCTYPE html><html>vpn login</html>",
+            status=200,
+        )
+        request.return_value.headers = {"Content-Type": "text/html"}
+        with self.assertRaises(ValueError):
+            api.getCaptcha()
+
     def test_transport_direct_url(self):
         transport = XsxkTransport(use_vpn=False)
         self.assertEqual(transport.url("/web/now"), "https://xsxk.nuist.edu.cn/xsxk/web/now")

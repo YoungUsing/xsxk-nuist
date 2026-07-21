@@ -23,12 +23,12 @@ class MainTests(unittest.TestCase):
         self.client = main.app.test_client()
 
     def login(self):
-        with self.client.session_transaction() as sess:
-            sess["captcha_uuid"] = "uuid"
-        with patch.object(main, "login", return_value={"token": "token", "student": STUDENT}):
+        with patch.object(main, "getCaptcha", return_value=("img", "uuid")), \
+             patch.object(main, "solve_captcha", return_value="abcd"), \
+             patch.object(main, "login", return_value={"token": "token", "student": STUDENT}):
             result = self.client.post(
                 "/api/login",
-                json={"loginname": "user", "password": "pass", "captcha": "abcd"},
+                json={"loginname": "user", "password": "pass"},
             )
         self.assertEqual(result.status_code, 200)
 
@@ -87,7 +87,51 @@ class MainTests(unittest.TestCase):
         establish.assert_called_once_with("0001", "pass")
         token_login.assert_called_once_with("vpn-tok")
 
+    def test_password_login_auto_solves_captcha(self):
+        with patch.object(main, "getCaptcha", return_value=("img", "uuid")) as getter, \
+             patch.object(main, "solve_captcha", return_value="ab12") as solver, \
+             patch.object(main, "login", return_value={"token": "token", "student": STUDENT}) as login_fn:
+            result = self.client.post(
+                "/api/login",
+                json={"loginname": "0001", "password": "pass", "useVpn": False},
+            )
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(result.json["success"])
+        getter.assert_called_once()
+        solver.assert_called_once()
+        login_fn.assert_called_once_with("0001", "pass", "ab12", "uuid")
+
+    def test_password_login_vpn_establishes_before_captcha(self):
+        with patch.object(main.XsxkTransport, "establish_vpn") as establish, \
+             patch.object(main, "getCaptcha", return_value=("img", "uuid")) as getter, \
+             patch.object(main, "solve_captcha", return_value="ab12"), \
+             patch.object(main, "login", return_value={"token": "token", "student": STUDENT}):
+            result = self.client.post(
+                "/api/login",
+                json={"loginname": "0001", "password": "pass", "useVpn": True},
+            )
+        self.assertEqual(result.status_code, 200)
+        establish.assert_called_once_with("0001", "pass")
+        getter.assert_called_once()
+
+    def test_password_login_retries_bad_captcha(self):
+        login_side = [
+            RuntimeError("验证码错误"),
+            {"token": "token", "student": STUDENT},
+        ]
+        with patch.object(main, "getCaptcha", side_effect=[("i1", "u1"), ("i2", "u2")]), \
+             patch.object(main, "solve_captcha", side_effect=["bad1", "good"]), \
+             patch.object(main, "login", side_effect=login_side) as login_fn:
+            result = self.client.post(
+                "/api/login",
+                json={"loginname": "0001", "password": "pass"},
+            )
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(login_fn.call_count, 2)
+
+
     def test_invalid_json_is_400(self):
+
         result = self.client.post("/api/login", data="null", content_type="application/json")
         self.assertEqual(result.status_code, 400)
 

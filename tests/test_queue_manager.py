@@ -113,5 +113,61 @@ class QueueManagerTests(unittest.TestCase):
         manager.shutdown()
 
 
+    def test_fixed_interval_and_first_offset(self):
+        delays = []
+        manager = self.make_manager(
+            lambda *args: {"submitted": False, "retryable": True, "message": "系统繁忙"}
+        )
+        manager._random_uniform = lambda low, high: delays.append((low, high)) or 999
+        job = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="clazz", secret_val="old", course_name="course", teacher="teacher",
+            max_attempts=3, min_interval_ms=120, max_interval_ms=500,
+            first_offset_ms=250, interval_mode="fixed",
+        )
+        internal = manager._jobs[job["id"]]
+        self.assertEqual(job["intervalMode"], "fixed")
+        self.assertEqual(job["firstOffsetMs"], 250)
+        self.assertEqual(job["maxIntervalMs"], 120)
+        self.assertEqual(internal["nextAttemptAt"], internal["startTime"] + 250)
+        internal["status"] = "submitting"
+        manager._submit_job(job["id"])
+        self.assertEqual(internal["status"], "retry_wait")
+        self.assertEqual(internal["nextAttemptAt"], manager.clock.now_ms() + 120)
+        self.assertEqual(delays, [])  # fixed mode should not sample random
+        manager.shutdown()
+
+    def test_random_interval_uses_bounds(self):
+        manager = self.make_manager(
+            lambda *args: {"submitted": False, "retryable": True, "message": "系统繁忙"}
+        )
+        manager._random_uniform = lambda low, high: (low + high) / 2
+        job = self.add(manager)
+        internal = manager._jobs[job["id"]]
+        internal["status"] = "submitting"
+        manager._submit_job(job["id"])
+        self.assertEqual(internal["status"], "retry_wait")
+        expected = manager.clock.now_ms() + int((10 + 500) / 2)
+        self.assertEqual(internal["nextAttemptAt"], expected)
+        manager.shutdown()
+
+    def test_prepare_respects_first_offset(self):
+        manager = self.make_manager(lambda *args: {"submitted": True, "message": "ok"})
+        job = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="clazz", secret_val="old", course_name="course", teacher="teacher",
+            max_attempts=3, min_interval_ms=50, max_interval_ms=50,
+            first_offset_ms=800, interval_mode="fixed",
+        )
+        internal = manager._jobs[job["id"]]
+        manager.clock.now = internal["startTime"] + 100
+        internal["status"] = "preparing"
+        manager._prepare_job(job["id"])
+        self.assertEqual(internal["nextAttemptAt"], internal["startTime"] + 800)
+        manager.shutdown()
+
+
 if __name__ == "__main__":
     unittest.main()

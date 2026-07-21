@@ -16,7 +16,7 @@
         .category-option:hover { background: #f1f3f5; }
         .category-option.active { color: #fff; background: #0d6efd; border-color: #0d6efd; }
         .category-code { display: block; font-size: .72rem; opacity: .78; }
-        .queue-controls { display: grid; grid-template-columns: repeat(3, minmax(110px, 160px)) 1fr; gap: 10px; align-items: end; }
+        .queue-controls { display: grid; grid-template-columns: repeat(5, minmax(100px, 140px)) 1fr; gap: 10px; align-items: end; }
         .queue-item { border-top: 1px solid #dee2e6; padding: 10px 0; }
         .queue-item:first-child { border-top: 0; }
         .queue-meta { font-size: .82rem; color: #5c636a; }
@@ -170,12 +170,23 @@
                             <input class="form-control form-control-sm" type="number" id="maxAttemptsInput" min="1" max="10" value="10">
                         </div>
                         <div>
-                            <label class="form-label" for="minIntervalInput">最小间隔 ms</label>
-                            <input class="form-control form-control-sm" type="number" id="minIntervalInput" min="10" max="500" value="10">
+                            <label class="form-label" for="intervalModeSelect">间隔模式</label>
+                            <select class="form-select form-select-sm" id="intervalModeSelect">
+                                <option value="random" selected>随机间隔</option>
+                                <option value="fixed">等间隔</option>
+                            </select>
                         </div>
                         <div>
+                            <label class="form-label" for="minIntervalInput" id="minIntervalLabel">最小间隔 ms</label>
+                            <input class="form-control form-control-sm" type="number" id="minIntervalInput" min="10" max="5000" value="50">
+                        </div>
+                        <div id="maxIntervalField">
                             <label class="form-label" for="maxIntervalInput">最大间隔 ms</label>
-                            <input class="form-control form-control-sm" type="number" id="maxIntervalInput" min="10" max="500" value="500">
+                            <input class="form-control form-control-sm" type="number" id="maxIntervalInput" min="10" max="5000" value="200">
+                        </div>
+                        <div>
+                            <label class="form-label" for="firstOffsetInput">首请求偏移 ms</label>
+                            <input class="form-control form-control-sm" type="number" id="firstOffsetInput" min="0" max="60000" value="0" title="相对批次开始时间延迟发首包，0 表示准时">
                         </div>
                         <div class="queue-actions text-md-end">
                             <span id="queueSummary" class="text-muted small">0 个任务</span>
@@ -826,15 +837,37 @@
             }
         }
 
+        function updateIntervalModeUi() {
+            const mode = document.getElementById('intervalModeSelect').value;
+            const fixed = mode === 'fixed';
+            document.getElementById('minIntervalLabel').textContent = fixed ? '间隔 ms' : '最小间隔 ms';
+            document.getElementById('maxIntervalField').hidden = fixed;
+        }
+
         function retryConfiguration() {
             const maxAttempts = Number(document.getElementById('maxAttemptsInput').value);
+            const intervalMode = document.getElementById('intervalModeSelect').value === 'fixed' ? 'fixed' : 'random';
             const minIntervalMs = Number(document.getElementById('minIntervalInput').value);
-            const maxIntervalMs = Number(document.getElementById('maxIntervalInput').value);
-            if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10 ||
-                !Number.isInteger(minIntervalMs) || minIntervalMs < 10 || minIntervalMs > 500 ||
-                !Number.isInteger(maxIntervalMs) || maxIntervalMs < 10 || maxIntervalMs > 500 ||
-                minIntervalMs > maxIntervalMs) throw new Error('重试参数无效');
-            return { maxAttempts, minIntervalMs, maxIntervalMs };
+            const maxIntervalMs = intervalMode === 'fixed'
+                ? minIntervalMs
+                : Number(document.getElementById('maxIntervalInput').value);
+            const firstOffsetMs = Number(document.getElementById('firstOffsetInput').value);
+            if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10) {
+                throw new Error('尝试次数需为 1-10 的整数');
+            }
+            if (!Number.isInteger(minIntervalMs) || minIntervalMs < 10 || minIntervalMs > 5000) {
+                throw new Error('间隔需为 10-5000 ms');
+            }
+            if (intervalMode === 'random') {
+                if (!Number.isInteger(maxIntervalMs) || maxIntervalMs < 10 || maxIntervalMs > 5000) {
+                    throw new Error('最大间隔需为 10-5000 ms');
+                }
+                if (minIntervalMs > maxIntervalMs) throw new Error('最小间隔不能大于最大间隔');
+            }
+            if (!Number.isInteger(firstOffsetMs) || firstOffsetMs < 0 || firstOffsetMs > 60000) {
+                throw new Error('首请求偏移需为 0-60000 ms');
+            }
+            return { maxAttempts, intervalMode, minIntervalMs, maxIntervalMs, firstOffsetMs };
         }
 
         async function createQueueJob(jobData) {
@@ -862,7 +895,7 @@
                 return `<div class="queue-item d-flex justify-content-between align-items-center gap-3">
                     <div><strong>${escapeHtml(job.courseName)}</strong> · ${escapeHtml(job.teacher)}
                         <span class="badge ${badgeClass}">${escapeHtml(label)}</span>
-                        <div class="queue-meta">${escapeHtml(job.clazzId)} · ${new Date(job.startTime).toLocaleString()} · ${job.attempts}/${job.maxAttempts} 次</div>
+                        <div class="queue-meta">${escapeHtml(job.clazzId)} · ${new Date(job.startTime).toLocaleString()} · ${job.attempts}/${job.maxAttempts} 次 · ${job.intervalMode === 'fixed' ? `等间隔 ${job.minIntervalMs}ms` : `随机 ${job.minIntervalMs}-${job.maxIntervalMs}ms`}${job.firstOffsetMs ? ` · 偏移 ${job.firstOffsetMs}ms` : ''}</div>
                         <div class="queue-meta">${escapeHtml(job.message || '')}${job.warning ? ` · ${escapeHtml(job.warning)}` : ''}</div>
                     </div>
                     ${removable ? `<button class="btn btn-sm btn-outline-danger cancel-job-btn" data-job-id="${escapeHtml(job.id)}" type="button">取消</button>` : ''}
@@ -915,6 +948,7 @@
         document.getElementById('captchaImg').addEventListener('click', loadCaptcha);
         document.getElementById('batchSelect').addEventListener('change', refreshBatch);
         document.getElementById('loadCoursesBtn').addEventListener('click', () => loadCourses(1));
+        document.getElementById('intervalModeSelect').addEventListener('change', updateIntervalModeUi);
         document.getElementById('clearQueueBtn').addEventListener('click', async () => {
             const { data } = await apiFetch('/api/queue/clear', { method: 'POST' });
             if (!data.success) showToast(data.error || '清空失败', true);
@@ -997,6 +1031,7 @@
         });
 
         setLoginMode('password');
+        updateIntervalModeUi();
         (async () => {
             await Promise.all([syncServerTime(), checkStatus()]);
             if (!state.student && state.loginMode === 'password') await loadCaptcha();

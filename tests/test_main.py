@@ -171,7 +171,39 @@ class MainTests(unittest.TestCase):
         self.assertEqual(result.status_code, 409)
         self.assertFalse(result.json["submitted"])
 
+    def test_queue_accepts_fixed_interval_and_offset(self):
+        self.login(); self.refresh()
+        fake = Mock()
+        fake.add_job.return_value = {
+            "id": "job", "status": "waiting", "intervalMode": "fixed",
+            "firstOffsetMs": 100, "minIntervalMs": 80, "maxIntervalMs": 80,
+        }
+        with patch.object(main, "queue_manager", fake):
+            result = self.client.post("/api/queue", json={
+                "batchId": "batch", "clazzType": "XGKC", "clazzId": "clazz",
+                "secretVal": "private", "courseName": "course", "teacher": "teacher",
+                "maxAttempts": 5, "intervalMode": "fixed",
+                "minIntervalMs": 80, "maxIntervalMs": 999, "firstOffsetMs": 100,
+            })
+        self.assertEqual(result.status_code, 201)
+        kwargs = fake.add_job.call_args.kwargs
+        self.assertEqual(kwargs["interval_mode"], "fixed")
+        self.assertEqual(kwargs["min_interval_ms"], 80)
+        self.assertEqual(kwargs["max_interval_ms"], 80)
+        self.assertEqual(kwargs["first_offset_ms"], 100)
+
+    def test_queue_rejects_bad_offset(self):
+        self.login(); self.refresh()
+        result = self.client.post("/api/queue", json={
+            "batchId": "batch", "clazzType": "XGKC", "clazzId": "clazz",
+            "secretVal": "private", "courseName": "course", "teacher": "teacher",
+            "maxAttempts": 5, "minIntervalMs": 50, "maxIntervalMs": 100,
+            "firstOffsetMs": 999999,
+        })
+        self.assertEqual(result.status_code, 400)
+
     def test_queue_response_cannot_expose_secrets(self):
+
         self.login(); self.refresh()
         fake = Mock()
         fake.add_job.return_value = {"id": "job", "status": "waiting"}

@@ -552,8 +552,16 @@ def api_queue():
     course_name = data.get("courseName", "未知课程")
     teacher = data.get("teacher", "未知教师")
     max_attempts = _valid_int(data.get("maxAttempts", 10), 1, 10)
-    min_interval = _valid_int(data.get("minIntervalMs", 10), 10, 500)
-    max_interval = _valid_int(data.get("maxIntervalMs", 500), 10, 500)
+    interval_mode_raw = data.get("intervalMode") or data.get("interval_mode") or "random"
+    interval_mode = QueueManager._normalize_interval_mode(interval_mode_raw)
+    min_interval = _valid_int(data.get("minIntervalMs", 10), 10, 5000)
+    default_max = min_interval if interval_mode == "fixed" else 500
+    max_interval = _valid_int(
+        data.get("maxIntervalMs", default_max),
+        10,
+        5000,
+    )
+    first_offset = _valid_int(data.get("firstOffsetMs", data.get("first_offset_ms", 0)), 0, 60_000)
     batch = _find_batch(context, batch_id) if isinstance(batch_id, str) else None
     allowed = {
         item["teachingClassType"]
@@ -567,8 +575,14 @@ def api_queue():
         return jsonify({"success": False, "error": "教学班参数不完整"}), 400
     if not all(isinstance(value, str) and len(value) <= 200 for value in (course_name, teacher)):
         return jsonify({"success": False, "error": "课程显示信息无效"}), 400
-    if None in (max_attempts, min_interval, max_interval) or min_interval > max_interval:
+    if first_offset is None:
+        return jsonify({"success": False, "error": "首请求偏移无效（0-60000 ms）"}), 400
+    if None in (max_attempts, min_interval, max_interval):
         return jsonify({"success": False, "error": "重试参数无效"}), 400
+    if interval_mode == "fixed":
+        max_interval = min_interval
+    elif min_interval > max_interval:
+        return jsonify({"success": False, "error": "随机间隔下限不能大于上限"}), 400
     try:
         job = queue_manager.add_job(
             owner=owner,
@@ -583,6 +597,8 @@ def api_queue():
             max_attempts=max_attempts,
             min_interval_ms=min_interval,
             max_interval_ms=max_interval,
+            first_offset_ms=first_offset,
+            interval_mode=interval_mode,
             transport=context.get("transport"),
         )
     except ValueError as exc:
@@ -594,15 +610,17 @@ def api_queue():
         )
         return jsonify({"success": False, "error": str(exc)}), 409
     logger.info(
-        "queue create xh=%s job=%s course=%s clazz=%s start=%s attempts=%s interval=%s-%sms vpn=%s",
+        "queue create xh=%s job=%s course=%s clazz=%s start=%s attempts=%s mode=%s interval=%s-%sms offset=%sms vpn=%s",
         owner,
         job.get("id"),
         course_name,
         clazz_id,
         batch.get("beginTime"),
         max_attempts,
+        interval_mode,
         min_interval,
         max_interval,
+        first_offset,
         bool(context.get("use_vpn")),
     )
     return jsonify({"success": True, "job": job}), 201

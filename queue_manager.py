@@ -144,6 +144,23 @@ class QueueManager:
             )
             self._thread.start()
 
+    @staticmethod
+    def _normalize_interval_mode(value: Any) -> str:
+        if isinstance(value, str):
+            mode = value.strip().lower()
+            if mode in {"random", "rand", "jitter"}:
+                return "random"
+            if mode in {"fixed", "equal", "constant", "flat"}:
+                return "fixed"
+        return "random"
+
+    def _next_retry_delay_ms(self, job: dict[str, Any]) -> int:
+        low = int(job["minIntervalMs"])
+        high = int(job["maxIntervalMs"])
+        if job.get("intervalMode") == "fixed" or low >= high:
+            return low
+        return int(self._random_uniform(low, high))
+
     def add_job(
         self,
         *,
@@ -159,9 +176,13 @@ class QueueManager:
         max_attempts: int,
         min_interval_ms: int,
         max_interval_ms: int,
+        first_offset_ms: int = 0,
+        interval_mode: str = "random",
         transport: Any = None,
     ) -> dict[str, Any]:
         start_time = self._parse_start_time(batch_begin_time)
+        mode = self._normalize_interval_mode(interval_mode)
+        offset = int(first_offset_ms)
         with self._condition:
             duplicate = next(
                 (
@@ -180,6 +201,7 @@ class QueueManager:
 
             now = int(time.time() * 1000)
             job_id = uuid.uuid4().hex
+            first_attempt_at = start_time + offset
             self._jobs[job_id] = {
                 "id": job_id,
                 "owner": owner,
@@ -192,15 +214,21 @@ class QueueManager:
                 "courseName": course_name,
                 "teacher": teacher,
                 "startTime": start_time,
+                "firstOffsetMs": offset,
+                "intervalMode": mode,
                 "status": "waiting",
                 "attempts": 0,
                 "maxAttempts": max_attempts,
                 "minIntervalMs": min_interval_ms,
-                "maxIntervalMs": max_interval_ms,
-                "message": "等待批次开始",
+                "maxIntervalMs": max_interval_ms if mode == "random" else min_interval_ms,
+                "message": (
+                    "等待批次开始"
+                    if offset == 0
+                    else f"等待批次开始后 {offset} ms"
+                ),
                 "warning": None,
                 "prepared": False,
-                "nextAttemptAt": start_time,
+                "nextAttemptAt": first_attempt_at,
                 "nextConfirmAt": None,
                 "confirmDeadline": None,
                 "cancel_requested": False,
@@ -239,6 +267,8 @@ class QueueManager:
             "maxAttempts",
             "minIntervalMs",
             "maxIntervalMs",
+            "firstOffsetMs",
+            "intervalMode",
             "message",
             "warning",
             "createdAt",
@@ -436,7 +466,8 @@ class QueueManager:
             job["prepared"] = True
             job["status"] = "waiting"
             job["message"] = "等待提交"
-            job["nextAttemptAt"] = max(job["startTime"], self.clock.now_ms() or job["startTime"])
+            first_at = job["startTime"] + int(job.get("firstOffsetMs") or 0)
+            job["nextAttemptAt"] = max(first_at, self.clock.now_ms() or first_at)
             job["updatedAt"] = int(time.time() * 1000)
 
     def _submit_job(self, job_id: str) -> None:
@@ -485,11 +516,9 @@ class QueueManager:
             elif result.get("auth_expired"):
                 self._terminal_locked(job, "auth_expired", message)
             elif result.get("retryable") and job["attempts"] < job["maxAttempts"]:
-                delay = int(
-                    self._random_uniform(job["minIntervalMs"], job["maxIntervalMs"])
-                )
+                delay = self._next_retry_delay_ms(job)
                 job["status"] = "retry_wait"
-                job["message"] = message
+                job["message"] = f"{message} · 下次间隔 {delay} ms"
                 job["nextAttemptAt"] = (self.clock.now_ms() or int(time.time() * 1000)) + delay
                 job["updatedAt"] = int(time.time() * 1000)
             else:

@@ -297,6 +297,43 @@ def addClass(
     return _remote_result(response)
 
 
+def deleteClass(
+    authorization: str,
+    batchid: str,
+    clazz_type: str,
+    clazz_id: str,
+    secret_val: str,
+) -> dict[str, Any]:
+    headers = _browser_headers()
+    headers.update(
+        {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Authorization": authorization,
+            "batchid": batchid,
+        }
+    )
+    data = {"clazzType": clazz_type, "clazzId": clazz_id, "secretVal": secret_val}
+    try:
+        response = requests.post(
+            f"{BASE_URL}/elective/clazz/del",
+            headers=headers,
+            data=data,
+            timeout=REQUEST_TIMEOUT,
+        )
+    except requests.RequestException as exc:
+        return {
+            "success": False,
+            "submitted": False,
+            "retryable": True,
+            "auth_expired": False,
+            "code": None,
+            "message": f"退选请求失败: {exc}",
+            "data": None,
+            "http_status": None,
+        }
+    return _remote_result(response)
+
+
 def getSelectedClasses(authorization: str, batchid: str) -> dict[str, Any]:
     headers = _browser_headers()
     headers.update(

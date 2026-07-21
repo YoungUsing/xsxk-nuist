@@ -42,6 +42,27 @@ class ApiTests(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertFalse(result["retryable"])
 
+    @patch("nuist_xsxk_api.requests.post")
+    def test_delete_class_uses_expected_endpoint_and_payload(self, post):
+        post.return_value = response(body={"code": 200, "msg": "已进入退选队列"})
+        result = api.deleteClass("token", "batch", "XGKC", "clazz", "secret")
+        self.assertTrue(result["submitted"])
+        args, kwargs = post.call_args
+        self.assertTrue(args[0].endswith("/elective/clazz/del"))
+        self.assertEqual(kwargs["headers"]["batchid"], "batch")
+        self.assertEqual(
+            kwargs["data"],
+            {"clazzType": "XGKC", "clazzId": "clazz", "secretVal": "secret"},
+        )
+
+    @patch("nuist_xsxk_api.requests.post")
+    def test_delete_class_rejects_business_failure(self, post):
+        post.return_value = response(body={"code": 500, "msg": "当前不可退选"})
+        result = api.deleteClass("token", "batch", "XGKC", "clazz", "secret")
+        self.assertFalse(result["success"])
+        self.assertFalse(result["submitted"])
+        self.assertEqual(result["message"], "当前不可退选")
+
     @patch("nuist_xsxk_api.requests.get")
     def test_teaching_class_types_parse_current_batch(self, get):
         html = '''<script>grablessonsVue.lcParam.currentBatch = {

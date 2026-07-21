@@ -9,7 +9,8 @@ STUDENT = {
     "schoolClassName": "班级", "ZXF": 10, "YXXF": 2,
     "electiveBatchList": [{
         "code": "batch", "name": "批次", "canSelect": "1",
-        "beginTime": "2099-01-01 00:00:00", "endTime": "2099-01-02 00:00:00"
+        "beginTime": "2099-01-01 00:00:00", "endTime": "2099-01-02 00:00:00",
+        "tacticCode": "01", "tacticName": "可选可退"
     }],
 }
 CATEGORIES = [{"teachingClassType": "XGKC", "displayName": "通识选修课"}]
@@ -57,6 +58,68 @@ class MainTests(unittest.TestCase):
             })
         self.assertEqual(result.status_code, 409)
         self.assertFalse(result.json["success"])
+
+    def test_delete_course_forwards_validated_parameters(self):
+        self.login(); self.refresh()
+        remote_result = {"success": True, "submitted": True, "code": 200, "message": "已进入退选队列"}
+        with patch.object(main, "deleteClass", return_value=remote_result) as deleter:
+            result = self.client.post("/api/delete_course", json={
+                "batchId": "batch", "clazzType": "XGKC", "clazzId": "clazz", "secretVal": "secret"
+            })
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(result.json["submitted"])
+        deleter.assert_called_once_with("token", "batch", "XGKC", "clazz", "secret")
+
+    def test_delete_course_rejects_incomplete_payload(self):
+        self.login(); self.refresh()
+        with patch.object(main, "deleteClass") as deleter:
+            result = self.client.post("/api/delete_course", json={
+                "batchId": "batch", "clazzType": "XGKC", "clazzId": "clazz"
+            })
+        self.assertEqual(result.status_code, 400)
+        self.assertIn("退选参数不完整", result.json["error"])
+        deleter.assert_not_called()
+
+    def test_delete_course_rejects_unknown_category(self):
+        self.login(); self.refresh()
+        with patch.object(main, "deleteClass") as deleter:
+            result = self.client.post("/api/delete_course", json={
+                "batchId": "batch", "clazzType": "UNKNOWN", "clazzId": "clazz", "secretVal": "secret"
+            })
+        self.assertEqual(result.status_code, 400)
+        self.assertIn("课程类别不可用", result.json["error"])
+        deleter.assert_not_called()
+
+    def test_delete_course_rejects_unsupported_tactic(self):
+        self.login()
+        student = {
+            **STUDENT,
+            "electiveBatchList": [{
+                **STUDENT["electiveBatchList"][0],
+                "tacticCode": "02",
+                "tacticName": "只选不退",
+            }],
+        }
+        with patch.object(main, "refreshBatchList", return_value={"success": True, "data": {"student": student}}), patch.object(main, "getTeachingClassTypes", return_value=CATEGORIES):
+            self.assertEqual(self.client.post("/api/refresh_batch", json={"batchId": "batch"}).status_code, 200)
+        with patch.object(main, "deleteClass") as deleter:
+            result = self.client.post("/api/delete_course", json={
+                "batchId": "batch", "clazzType": "XGKC", "clazzId": "clazz", "secretVal": "secret"
+            })
+        self.assertEqual(result.status_code, 400)
+        self.assertIn("不支持退选", result.json["error"])
+        deleter.assert_not_called()
+
+    def test_delete_course_business_failure_is_409(self):
+        self.login(); self.refresh()
+        with patch.object(main, "deleteClass", return_value={
+            "success": False, "submitted": False, "code": 500, "message": "当前不可退选"
+        }):
+            result = self.client.post("/api/delete_course", json={
+                "batchId": "batch", "clazzType": "XGKC", "clazzId": "clazz", "secretVal": "secret"
+            })
+        self.assertEqual(result.status_code, 409)
+        self.assertFalse(result.json["submitted"])
 
     def test_queue_response_cannot_expose_secrets(self):
         self.login(); self.refresh()

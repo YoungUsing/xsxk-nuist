@@ -22,8 +22,12 @@
         .queue-meta { font-size: .82rem; color: #5c636a; }
         .course-row { cursor: pointer; }
         .course-row:hover { background: #f5f7fa; }
+        .course-row.course-row-selected,
+        .course-row.course-row-selected:hover { background: #edf8f1; }
+        .course-row-selected td:first-child { border-left: 4px solid #198754; }
         .jxb-card { border: 1px solid #dee2e6; border-radius: 6px; padding: 12px; height: 100%; background: #fff; }
-        .jxb-title { font-weight: 600; margin-bottom: 8px; }
+        .jxb-card.jxb-card-selected { border-color: #75b798; border-left: 4px solid #198754; background: #f6fbf8; }
+        .jxb-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; margin-bottom: 8px; }
         .jxb-detail { font-size: .86rem; color: #495057; margin-bottom: 3px; }
         .jxb-footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 10px; }
         .plain-card-container { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; padding: 16px; }
@@ -201,6 +205,29 @@
         </div>
     </div>
 
+    <div class="modal fade" id="withdrawModal" tabindex="-1" aria-labelledby="withdrawModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h2 class="modal-title fs-5" id="withdrawModalLabel">确认退选</h2>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="mb-2">确认退选以下教学班？提交后将进入校方退选队列。</p>
+                    <dl class="row mb-0 small">
+                        <dt class="col-3">课程</dt><dd class="col-9" id="withdrawCourseName">-</dd>
+                        <dt class="col-3">教师</dt><dd class="col-9" id="withdrawTeacher">-</dd>
+                        <dt class="col-3">教学班</dt><dd class="col-9 text-break" id="withdrawClazzId">-</dd>
+                    </dl>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">取消</button>
+                    <button type="button" class="btn btn-danger" id="confirmWithdrawBtn">确认退选</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
     <script>
         const state = {
@@ -219,12 +246,14 @@
             uncertaintyMs: null,
             queueJobs: [],
             queuePoll: null,
-            timeTimer: null
+            timeTimer: null,
+            pendingWithdrawal: null
         };
 
         const toastElement = document.getElementById('liveToast');
         const toast = new bootstrap.Toast(toastElement);
         const logoutModal = new bootstrap.Modal(document.getElementById('logoutModal'));
+        const withdrawModal = new bootstrap.Modal(document.getElementById('withdrawModal'));
         const activeQueueStates = new Set(['waiting', 'preparing', 'submitting', 'retry_wait', 'submitted']);
         const queueStatus = {
             waiting: ['等待开始', 'text-bg-secondary'],
@@ -463,16 +492,48 @@
             };
         }
 
+        function isSelected(item) {
+            return String(item?.SFYX ?? '') === '1';
+        }
+
+        function isWithdrawAllowed(item) {
+            // 与校方一致：已选且策略允许退即可显示退选，不要求选课已开始
+            if (!isSelected(item)) return false;
+            const batch = currentBatch();
+            const tacticCode = String(batch?.tacticCode ?? '');
+            if (tacticCode && tacticCode !== '01' && tacticCode !== '03') return false;
+            // SFKT 缺失时仍允许显示（校方已选列表也不强依赖 SFKT）
+            const sfkt = item?.SFKT;
+            if (sfkt !== undefined && sfkt !== null && String(sfkt) !== '' && String(sfkt) !== '1') {
+                return false;
+            }
+            return true;
+        }
+
+        function isSelectedCourse(course) {
+            return isSelected(course) || (course.tcList || []).some(isSelected);
+        }
+
         function renderJxbCard(jxb, courseName) {
+            const selected = isSelected(jxb);
+            const canWithdraw = isWithdrawAllowed(jxb);
             const data = encodeURIComponent(JSON.stringify(courseJobData(jxb, courseName)));
             const actionLabel = courseStarted() ? '立即提交' : '预定';
-            return `<div class="jxb-card">
-                <div class="jxb-title">${escapeHtml(courseName || '未知课程')}</div>
+            let actionButton;
+            if (canWithdraw) {
+                actionButton = `<button class="btn btn-sm btn-outline-danger withdraw-course-btn" type="button" data-job="${data}">退选</button>`;
+            } else if (selected) {
+                actionButton = `<button class="btn btn-sm btn-outline-secondary" type="button" disabled title="当前不可退选">已选</button>`;
+            } else {
+                actionButton = `<button class="btn btn-sm ${courseStarted() ? 'btn-primary' : 'btn-warning'} queue-course-btn" type="button" data-job="${data}">${actionLabel}</button>`;
+            }
+            return `<div class="jxb-card ${selected ? 'jxb-card-selected' : ''}">
+                <div class="jxb-title"><span>${escapeHtml(courseName || '未知课程')}</span>${selected ? '<span class="badge text-bg-success">已选</span>' : ''}</div>
                 <div class="jxb-detail">教师：${escapeHtml(jxb.SKJS || '未知教师')}${jxb.KXH ? ` · 课序号 ${escapeHtml(jxb.KXH)}` : ''}</div>
                 <div class="jxb-detail">时间地点：${escapeHtml(jxb.YPSJDD || jxb.teachingPlace || '未安排')}</div>
                 <div class="jxb-detail">已选/容量：${escapeHtml(jxb.YXRS ?? 0)}/${escapeHtml(jxb.KRL ?? jxb.classCapacity ?? 0)}</div>
                 <div class="jxb-footer"><span class="badge text-bg-secondary">${escapeHtml(jxb.JXBID || '-')}</span>
-                    <button class="btn btn-sm ${courseStarted() ? 'btn-primary' : 'btn-warning'} queue-course-btn" type="button" data-job="${data}">${actionLabel}</button>
+                    ${actionButton}
                 </div>
             </div>`;
         }
@@ -484,6 +545,54 @@
                     createQueueJob(JSON.parse(decodeURIComponent(button.dataset.job)));
                 });
             });
+            document.querySelectorAll('.withdraw-course-btn').forEach(button => {
+                button.addEventListener('click', event => {
+                    event.stopPropagation();
+                    state.pendingWithdrawal = JSON.parse(decodeURIComponent(button.dataset.job));
+                    document.getElementById('withdrawCourseName').textContent = state.pendingWithdrawal.courseName || '未知课程';
+                    document.getElementById('withdrawTeacher').textContent = state.pendingWithdrawal.teacher || '未知教师';
+                    document.getElementById('withdrawClazzId').textContent = state.pendingWithdrawal.clazzId || '-';
+                    withdrawModal.show();
+                });
+            });
+        }
+
+        async function confirmWithdrawal() {
+            const pending = state.pendingWithdrawal;
+            if (!pending) return;
+            if (!pending.secretVal) {
+                showToast('教学班缺少 secretVal，无法退选', true);
+                return;
+            }
+            const batchId = document.getElementById('batchSelect').value;
+            if (!batchId) {
+                showToast('请选择批次', true);
+                return;
+            }
+            const button = document.getElementById('confirmWithdrawBtn');
+            button.disabled = true;
+            button.textContent = '提交中';
+            try {
+                const { data } = await apiFetch('/api/delete_course', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        batchId,
+                        clazzType: pending.clazzType,
+                        clazzId: pending.clazzId,
+                        secretVal: pending.secretVal
+                    })
+                });
+                if (!data.submitted) throw new Error(data.message || data.error || '退选失败');
+                withdrawModal.hide();
+                state.pendingWithdrawal = null;
+                showToast(data.message || '已进入退选队列，请稍后刷新');
+                await loadCourses(state.page);
+            } catch (error) {
+                showToast(error.message || '退选失败', true);
+            } finally {
+                button.disabled = false;
+                button.textContent = '确认退选';
+            }
         }
 
         function renderCourseRows() {
@@ -503,14 +612,15 @@
             const tbody = document.getElementById('courseTableBody');
             tbody.innerHTML = state.rows.map(course => {
                 const key = String(course.KCH || course.KCM || '');
+                const selected = isSelectedCourse(course);
                 const expanded = state.expanded.has(key);
                 const classes = course.tcList || [];
                 const detail = expanded ? `<tr><td colspan="7" class="bg-body-tertiary p-3"><div class="row g-3">${classes.map(jxb =>
                     `<div class="col-md-6 col-lg-4">${renderJxbCard(jxb, course.KCM || '未知课程')}</div>`
                 ).join('') || '<div class="col-12 text-muted text-center">暂无教学班</div>'}</div></td></tr>` : '';
-                return `<tr class="course-row" data-course-key="${escapeHtml(key)}">
+                return `<tr class="course-row ${selected ? 'course-row-selected' : ''}" data-course-key="${escapeHtml(key)}">
                     <td><span class="expand-icon">${expanded ? '▼' : '▶'}</span></td>
-                    <td>${escapeHtml(course.KCH || '-')}</td><td>${escapeHtml(course.KCM || '-')}</td>
+                    <td>${escapeHtml(course.KCH || '-')}</td><td>${escapeHtml(course.KCM || '-')}${selected ? ' <span class="badge text-bg-success">已选</span>' : ''}</td>
                     <td>${escapeHtml(course.XF || '-')}</td><td>${escapeHtml(course.KCLB || '-')}</td>
                     <td>${escapeHtml(course.KKDW || '-')}</td><td>${classes.length} 个班</td>
                 </tr>${detail}`;
@@ -677,6 +787,7 @@
         });
         document.getElementById('logoutCancelJobsBtn').addEventListener('click', () => performLogout('cancel'));
         document.getElementById('logoutKeepJobsBtn').addEventListener('click', () => performLogout('keep'));
+        document.getElementById('confirmWithdrawBtn').addEventListener('click', confirmWithdrawal);
         document.getElementById('loginForm').addEventListener('submit', async event => {
             event.preventDefault();
             const button = document.getElementById('loginBtn');

@@ -9,6 +9,7 @@ from captcha import solve_captcha
 from nuist_xsxk_api import (
     SUPPORTED_TEACHING_CLASS_TYPES,
     addClass,
+    deleteClass,
     getCaptcha,
     getList,
     getTeachingClassTypes,
@@ -85,6 +86,8 @@ def _student_view(student: Any) -> dict[str, Any]:
                     "schoolTermName",
                     "typeCode",
                     "typeName",
+                    "tacticCode",
+                    "tacticName",
                 )
             }
         )
@@ -255,7 +258,7 @@ def api_courses():
     allowed = {
         item["teachingClassType"] for item in context["categories"].get(batch_id, [])
     }
-    if class_type not in allowed:
+    if not isinstance(class_type, str) or class_type not in allowed:
         return jsonify({"success": False, "error": "课程类别不可用"}), 400
     if page_number is None or page_size is None:
         return jsonify({"success": False, "error": "分页参数无效"}), 400
@@ -283,6 +286,40 @@ def api_add_course():
     if not all(isinstance(value, str) and value for value in values):
         return jsonify({"success": False, "error": "选课参数不完整"}), 400
     result = addClass(context["token"], *values)
+    status = 200 if result.get("submitted") else 409
+    return jsonify(result), status
+
+
+@app.route("/api/delete_course", methods=["POST"])
+def api_delete_course():
+    context, error = _require_auth()
+    if error:
+        return error
+    data = _json_object()
+    if data is None:
+        return jsonify({"success": False, "error": "请求体必须是 JSON 对象"}), 400
+    batch_id = data.get("batchId")
+    class_type = data.get("clazzType")
+    clazz_id = data.get("clazzId")
+    secret_val = data.get("secretVal")
+    values = [batch_id, class_type, clazz_id, secret_val]
+    if not all(isinstance(value, str) and value for value in values):
+        return jsonify({"success": False, "error": "退选参数不完整"}), 400
+    batch = _find_batch(context, batch_id)
+    if not batch:
+        return jsonify({"success": False, "error": "批次不存在"}), 400
+    if batch.get("canSelect") != "1":
+        return jsonify({"success": False, "error": "当前批次不可操作"}), 400
+    tactic_code = str(batch.get("tacticCode") or "")
+    if tactic_code and tactic_code not in {"01", "03"}:
+        return jsonify({"success": False, "error": "当前批次策略不支持退选"}), 400
+    allowed = {
+        item["teachingClassType"]
+        for item in context["categories"].get(batch_id, [])
+    }
+    if class_type not in allowed:
+        return jsonify({"success": False, "error": "课程类别不可用"}), 400
+    result = deleteClass(context["token"], batch_id, class_type, clazz_id, secret_val)
     status = 200 if result.get("submitted") else 409
     return jsonify(result), status
 

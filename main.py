@@ -15,6 +15,7 @@ from nuist_xsxk_api import (
     getList,
     getTeachingClassTypes,
     login,
+    login_with_token,
     refreshBatchList,
     reset_transport,
     use_transport,
@@ -270,6 +271,67 @@ def api_login():
             ),
             401,
         )
+    finally:
+        reset_transport(token)
+
+
+@app.route("/api/login_token", methods=["POST"])
+def api_login_token():
+    data = _json_object()
+    if data is None:
+        return jsonify({"success": False, "error": "请求体必须是 JSON 对象"}), 400
+    auth_token = data.get("token") or data.get("authorization")
+    use_vpn = _boolish(
+        data.get("useVpn") if "useVpn" in data else session.get("pending_use_vpn")
+    )
+    if not isinstance(auth_token, str) or not auth_token.strip():
+        return jsonify({"success": False, "error": "令牌不能为空"}), 400
+
+    transport = _build_transport(use_vpn)
+    token = use_transport(transport)
+    try:
+        if use_vpn:
+            # Token login still needs a live WebVPN cookie tunnel when off-campus.
+            username = data.get("loginname") or data.get("username") or data.get("xh")
+            password = data.get("password")
+            if not (
+                isinstance(username, str)
+                and username.strip()
+                and isinstance(password, str)
+                and password
+            ):
+                return (
+                    jsonify(
+                        {
+                            "success": False,
+                            "error": "WebVPN 令牌登录需要同时提供学号和密码以建立 VPN 会话",
+                        }
+                    ),
+                    400,
+                )
+            try:
+                transport.establish_vpn(username.strip(), password)
+            except Exception as exc:
+                raise ConnectionError(f"WebVPN 登录失败: {exc}") from exc
+
+        login_result = login_with_token(auth_token.strip())
+        school_token = login_result.get("token")
+        student = login_result.get("student")
+        if not isinstance(school_token, str) or not isinstance(student, dict):
+            raise ValueError("令牌登录响应缺少令牌或学生信息")
+        context = _set_auth_context(school_token, student, transport=transport)
+        session.pop("captcha_uuid", None)
+        session.pop("pending_use_vpn", None)
+        return jsonify(
+            {
+                "success": True,
+                "data": {"student": context["student"], "use_vpn": use_vpn},
+                "student": context["student"],
+                "use_vpn": use_vpn,
+            }
+        )
+    except Exception as exc:
+        return jsonify({"success": False, "error": str(exc)}), 401
     finally:
         reset_transport(token)
 

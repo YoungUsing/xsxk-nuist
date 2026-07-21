@@ -195,6 +195,80 @@ def login(loginname: str, password: str, captcha: str, uuid: str) -> dict[str, A
     return login_data
 
 
+def _parse_profile_batch_id(html: str) -> Optional[str]:
+    if not isinstance(html, str) or not html:
+        return None
+    marker = "var batch"
+    marker_index = html.find(marker)
+    if marker_index < 0:
+        # Some pages use "var batch =" with flexible spacing.
+        match = re.search(r"var\s+batch\s*=", html)
+        if not match:
+            return None
+        marker_index = match.start()
+    object_index = html.find("{", marker_index)
+    if object_index < 0:
+        return None
+    try:
+        batch, _ = json.JSONDecoder().raw_decode(html[object_index:])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(batch, dict):
+        return None
+    code = batch.get("code")
+    return code if isinstance(code, str) and code else None
+
+
+def login_with_token(auth_token: str) -> dict[str, Any]:
+    """Resume a session from an existing Authorization token (skip password login)."""
+    if not isinstance(auth_token, str) or not auth_token.strip():
+        raise ValueError("令牌不能为空")
+    token = auth_token.strip()
+    headers = _browser_headers()
+    headers["Authorization"] = token
+    headers["Content-Type"] = "application/x-www-form-urlencoded"
+
+    batch_id = None
+    profile_headers = _browser_headers()
+    profile_headers["Accept"] = (
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+    )
+    try:
+        profile_response = get_transport().get(
+            "/profile/index.html", headers=profile_headers
+        )
+        profile_response.raise_for_status()
+        batch_id = _parse_profile_batch_id(profile_response.text)
+    except requests.RequestException:
+        # Profile prefetch is best-effort; /elective/user may still succeed.
+        pass
+
+    data = {"batchId": batch_id} if batch_id else {}
+    try:
+        response = get_transport().post("/elective/user", headers=headers, data=data)
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        raise ConnectionError(f"令牌登录失败: {exc}") from exc
+
+    result = _safe_json(response)
+    if not result:
+        raise ValueError("令牌登录响应不是有效 JSON")
+    if result.get("code") != 200:
+        raise RuntimeError(result.get("msg") or "令牌无效或已过期")
+    payload = result.get("data")
+    if not isinstance(payload, dict):
+        raise ValueError("令牌登录响应缺少用户数据")
+    student = payload.get("student")
+    if not isinstance(student, dict):
+        raise ValueError("令牌登录响应缺少学生信息")
+    if not student.get("XH"):
+        raise ValueError("令牌登录响应缺少学号")
+    merged = {k: v for k, v in payload.items() if k != "student"}
+    merged["token"] = token
+    merged["student"] = student
+    return merged
+
+
 def refreshBatchList(auth_token: str, batch_id: str) -> dict[str, Any]:
     headers = _browser_headers()
     headers.update(

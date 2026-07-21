@@ -11,6 +11,14 @@ uv run python main.py
 
 默认由 Waitress WSGI 服务器监听 `http://127.0.0.1:5000`。可通过 `FLASK_HOST`、`FLASK_PORT` 和 `WAITRESS_THREADS` 调整监听地址、端口和线程数。长期运行前建议设置随机且稳定的 `XSXK_SECRET_KEY`。
 
+## Token 登录
+
+登录卡片可切换到「Token」模式：粘贴校方 `Authorization` 令牌即可跳过验证码恢复会话（类似 airline233 的 `--skip-login`）。
+
+- 令牌只存在于当前进程内存，不会写入磁盘
+- 直连时只需 Token
+- 校外勾选 WebVPN 时，仍需额外提供学号/密码用于建立 VPN 通道，选课侧继续用 Token
+
 ## WebVPN（校外）
 
 登录页可勾选「通过 WebVPN 访问（校外）」：

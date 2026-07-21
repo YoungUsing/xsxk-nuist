@@ -17,6 +17,38 @@ def response(status=200, body=None, text=""):
 
 
 class ApiTests(unittest.TestCase):
+    def test_parse_profile_batch_id(self):
+        html = '<script>var batch = {"code":"B1","name":"x"};</script>'
+        self.assertEqual(api._parse_profile_batch_id(html), "B1")
+        self.assertIsNone(api._parse_profile_batch_id("no batch"))
+
+    @patch("nuist_xsxk_api.requests.Session.request")
+    def test_login_with_token_fetches_user(self, request):
+        profile_html = 'var batch = {"code":"batch-1"};'
+        user_body = {
+            "code": 200,
+            "data": {"student": {"XM": "测", "XH": "1", "electiveBatchList": []}},
+        }
+        request.side_effect = [
+            response(text=profile_html, body=None),
+            response(body=user_body),
+        ]
+        result = api.login_with_token("  tok  ")
+        self.assertEqual(result["token"], "tok")
+        self.assertEqual(result["student"]["XH"], "1")
+        self.assertEqual(request.call_count, 2)
+        post_args, post_kwargs = request.call_args_list[1]
+        self.assertEqual(post_args[0], "POST")
+        self.assertTrue(post_args[1].endswith("/elective/user"))
+        self.assertEqual(post_kwargs["headers"]["Authorization"], "tok")
+        self.assertEqual(post_kwargs["data"], {"batchId": "batch-1"})
+
+    @patch("nuist_xsxk_api.requests.Session.request")
+    def test_login_with_token_rejects_invalid(self, request):
+        request.return_value = response(body={"code": 500, "msg": "未登录"})
+        with self.assertRaises(RuntimeError):
+            api.login_with_token("bad")
+
     @patch("nuist_xsxk_api.requests.Session.request")
     def test_get_list_forwards_page_and_filter(self, request):
         request.return_value = response(body={"code": 200, "data": {"rows": []}})

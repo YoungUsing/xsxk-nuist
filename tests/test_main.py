@@ -37,6 +37,56 @@ class MainTests(unittest.TestCase):
             result = self.client.post("/api/refresh_batch", json={"batchId": "batch"})
         self.assertEqual(result.status_code, 200)
 
+    def test_token_login_skips_password_flow(self):
+        remote = {"token": "school-token", "student": STUDENT}
+        with patch.object(main, "login_with_token", return_value=remote) as token_login, \
+             patch.object(main, "login") as password_login:
+            result = self.client.post(
+                "/api/login_token",
+                json={"token": "school-token", "useVpn": False},
+            )
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(result.json["success"])
+        self.assertEqual(result.json["student"]["XH"], "0001")
+        token_login.assert_called_once_with("school-token")
+        password_login.assert_not_called()
+        status = self.client.get("/api/status")
+        self.assertTrue(status.json["logged_in"])
+        context = next(iter(main._auth_contexts.values()))
+        self.assertEqual(context["token"], "school-token")
+
+    def test_token_login_requires_token(self):
+        result = self.client.post("/api/login_token", json={"useVpn": False})
+        self.assertEqual(result.status_code, 400)
+
+    def test_token_login_vpn_requires_credentials(self):
+        with patch.object(main, "login_with_token") as token_login:
+            result = self.client.post(
+                "/api/login_token",
+                json={"token": "t", "useVpn": True},
+            )
+        self.assertEqual(result.status_code, 400)
+        self.assertIn("WebVPN", result.json["error"])
+        token_login.assert_not_called()
+
+    def test_token_login_vpn_establishes_tunnel(self):
+        remote = {"token": "vpn-tok", "student": STUDENT}
+        with patch.object(main, "login_with_token", return_value=remote) as token_login, \
+             patch.object(main.XsxkTransport, "establish_vpn") as establish:
+            result = self.client.post(
+                "/api/login_token",
+                json={
+                    "token": "vpn-tok",
+                    "useVpn": True,
+                    "loginname": "0001",
+                    "password": "pass",
+                },
+            )
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(result.json["use_vpn"])
+        establish.assert_called_once_with("0001", "pass")
+        token_login.assert_called_once_with("vpn-tok")
+
     def test_invalid_json_is_400(self):
         result = self.client.post("/api/login", data="null", content_type="application/json")
         self.assertEqual(result.status_code, 400)

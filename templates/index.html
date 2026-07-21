@@ -68,30 +68,63 @@
         </section>
 
         <section id="loginCard" class="card mb-4">
-            <div class="card-header">登录</div>
+            <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <span>登录</span>
+                <div class="btn-group btn-group-sm" role="group" aria-label="登录方式">
+                    <button type="button" class="btn btn-outline-primary active" id="loginModePasswordBtn">账号密码</button>
+                    <button type="button" class="btn btn-outline-primary" id="loginModeTokenBtn">Token</button>
+                </div>
+            </div>
             <div class="card-body">
                 <form id="loginForm">
-                    <div class="row g-2 align-items-end">
-                        <div class="col-md-3">
-                            <label class="form-label" for="loginname">学号</label>
-                            <input type="text" class="form-control" id="loginname" autocomplete="username" required>
-                        </div>
-                        <div class="col-md-3">
-                            <label class="form-label" for="password">密码</label>
-                            <input type="password" class="form-control" id="password" autocomplete="current-password" required>
-                        </div>
-                        <div class="col-md-3">
-                            <label class="form-label" for="captchaInput">验证码</label>
-                            <div class="input-group">
-                                <input type="text" class="form-control" id="captchaInput" maxlength="4" autocomplete="off" required>
-                                <button class="btn btn-outline-secondary" type="button" id="refreshCaptchaBtn">刷新</button>
+                    <div id="passwordLoginFields">
+                        <div class="row g-2 align-items-end">
+                            <div class="col-md-3">
+                                <label class="form-label" for="loginname">学号</label>
+                                <input type="text" class="form-control" id="loginname" autocomplete="username" required>
+                            </div>
+                            <div class="col-md-3">
+                                <label class="form-label" for="password">密码</label>
+                                <input type="password" class="form-control" id="password" autocomplete="current-password" required>
+                            </div>
+                            <div class="col-md-3">
+                                <label class="form-label" for="captchaInput">验证码</label>
+                                <div class="input-group">
+                                    <input type="text" class="form-control" id="captchaInput" maxlength="4" autocomplete="off" required>
+                                    <button class="btn btn-outline-secondary" type="button" id="refreshCaptchaBtn">刷新</button>
+                                </div>
+                            </div>
+                            <div class="col-md-2">
+                                <img id="captchaImg" class="captcha-img" alt="验证码" title="刷新验证码">
+                            </div>
+                            <div class="col-md-1">
+                                <button type="submit" class="btn btn-primary w-100" id="loginBtn">登录</button>
                             </div>
                         </div>
-                        <div class="col-md-2">
-                            <img id="captchaImg" class="captcha-img" alt="验证码" title="刷新验证码">
+                    </div>
+                    <div id="tokenLoginFields" hidden>
+                        <div class="row g-2 align-items-end">
+                            <div class="col-md-9">
+                                <label class="form-label" for="authTokenInput">Authorization Token</label>
+                                <input type="password" class="form-control" id="authTokenInput" autocomplete="off" placeholder="从浏览器 Cookie / 请求头复制 Authorization">
+                                <div class="form-text">跳过验证码，用校方已有令牌恢复会话。令牌不会写入磁盘。</div>
+                            </div>
+                            <div class="col-md-3">
+                                <button type="submit" class="btn btn-primary w-100" id="tokenLoginBtn">Token 登录</button>
+                            </div>
                         </div>
-                        <div class="col-md-1">
-                            <button type="submit" class="btn btn-primary w-100" id="loginBtn">登录</button>
+                        <div id="tokenVpnFields" class="row g-2 mt-2" hidden>
+                            <div class="col-md-4">
+                                <label class="form-label" for="tokenLoginname">学号（WebVPN）</label>
+                                <input type="text" class="form-control" id="tokenLoginname" autocomplete="username">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label" for="tokenPassword">密码（WebVPN）</label>
+                                <input type="password" class="form-control" id="tokenPassword" autocomplete="current-password">
+                            </div>
+                            <div class="col-md-4 d-flex align-items-end">
+                                <div class="form-text mb-2">校外经 WebVPN 时，仍需账号密码建立 VPN 通道；选课侧用 Token。</div>
+                            </div>
                         </div>
                     </div>
                     <div class="form-check mt-2">
@@ -261,6 +294,7 @@
         const state = {
             student: null,
             useVpn: false,
+            loginMode: 'password',
             batches: [],
             categories: [],
             selectedType: null,
@@ -515,12 +549,55 @@
             stopQueuePolling();
         }
 
+        function setLoginMode(mode) {
+            state.loginMode = mode === 'token' ? 'token' : 'password';
+            const isToken = state.loginMode === 'token';
+            document.getElementById('passwordLoginFields').hidden = isToken;
+            document.getElementById('tokenLoginFields').hidden = !isToken;
+            document.getElementById('loginModePasswordBtn').classList.toggle('active', !isToken);
+            document.getElementById('loginModeTokenBtn').classList.toggle('active', isToken);
+            document.getElementById('loginname').required = !isToken;
+            document.getElementById('password').required = !isToken;
+            document.getElementById('captchaInput').required = !isToken;
+            document.getElementById('authTokenInput').required = isToken;
+            updateTokenVpnFields();
+        }
+
+        function updateTokenVpnFields() {
+            const useVpn = document.getElementById('useVpnCheckbox')?.checked || false;
+            const tokenMode = state.loginMode === 'token';
+            const box = document.getElementById('tokenVpnFields');
+            if (box) box.hidden = !(tokenMode && useVpn);
+            const needVpnCreds = tokenMode && useVpn;
+            document.getElementById('tokenLoginname').required = needVpnCreds;
+            document.getElementById('tokenPassword').required = needVpnCreds;
+        }
+
         async function submitLogin(retryCount = 0) {
+            const useVpn = document.getElementById('useVpnCheckbox')?.checked || false;
+            if (state.loginMode === 'token') {
+                const payload = {
+                    token: document.getElementById('authTokenInput').value.trim(),
+                    useVpn
+                };
+                if (useVpn) {
+                    payload.loginname = document.getElementById('tokenLoginname').value.trim()
+                        || document.getElementById('loginname').value.trim();
+                    payload.password = document.getElementById('tokenPassword').value
+                        || document.getElementById('password').value;
+                }
+                const { data } = await apiFetch('/api/login_token', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                if (data.success) return true;
+                throw new Error(data.error || 'Token 登录失败');
+            }
             const payload = {
                 loginname: document.getElementById('loginname').value.trim(),
                 password: document.getElementById('password').value,
                 captcha: document.getElementById('captchaInput').value.trim(),
-                useVpn: document.getElementById('useVpnCheckbox')?.checked || false
+                useVpn
             };
             const { data } = await apiFetch('/api/login', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -894,23 +971,35 @@
             switchVpnModal.show();
         });
         document.getElementById('confirmSwitchVpnBtn').addEventListener('click', confirmSwitchTransport);
-        document.getElementById('useVpnCheckbox').addEventListener('change', () => loadCaptcha());
+        document.getElementById('loginModePasswordBtn').addEventListener('click', () => {
+            setLoginMode('password');
+            if (!state.student) loadCaptcha();
+        });
+        document.getElementById('loginModeTokenBtn').addEventListener('click', () => setLoginMode('token'));
+        document.getElementById('useVpnCheckbox').addEventListener('change', () => {
+            updateTokenVpnFields();
+            if (state.loginMode === 'password') loadCaptcha();
+        });
         document.getElementById('loginForm').addEventListener('submit', async event => {
             event.preventDefault();
-            const button = document.getElementById('loginBtn');
+            const isToken = state.loginMode === 'token';
+            const button = document.getElementById(isToken ? 'tokenLoginBtn' : 'loginBtn');
+            const idleLabel = isToken ? 'Token 登录' : '登录';
             button.disabled = true; button.textContent = '登录中';
             try {
                 await submitLogin(); showToast('登录成功'); await checkStatus();
             } catch (error) {
-                showToast(error.message || '登录失败', true); await loadCaptcha();
+                showToast(error.message || '登录失败', true);
+                if (!isToken) await loadCaptcha();
             } finally {
-                button.disabled = false; button.textContent = '登录';
+                button.disabled = false; button.textContent = idleLabel;
             }
         });
 
+        setLoginMode('password');
         (async () => {
             await Promise.all([syncServerTime(), checkStatus()]);
-            if (!state.student) await loadCaptcha();
+            if (!state.student && state.loginMode === 'password') await loadCaptcha();
             state.timeTimer = setInterval(updateTimeDisplay, 100);
             setInterval(syncServerTime, 60_000);
         })();

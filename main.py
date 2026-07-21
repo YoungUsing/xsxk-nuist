@@ -1107,6 +1107,46 @@ def api_logout():
     return jsonify({"success": True, "cancelled": cancelled})
 
 
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _public_url(host: str, port: int) -> str:
+    browse_host = "127.0.0.1" if host in {"0.0.0.0", "::", "[::]"} else host
+    if ":" in browse_host and not browse_host.startswith("["):
+        browse_host = f"[{browse_host}]"
+    return f"http://{browse_host}:{port}/"
+
+
+def _open_browser_when_ready(url: str, host: str, port: int, timeout: float = 15.0) -> None:
+    """Open the default browser after the local HTTP server accepts connections."""
+    import socket
+    import time
+    import webbrowser
+
+    probe_host = "127.0.0.1" if host in {"0.0.0.0", "::", "[::]"} else host
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with socket.create_connection((probe_host, port), timeout=0.5):
+                break
+        except OSError:
+            time.sleep(0.15)
+    else:
+        logger.warning("browser open skipped; server not ready url=%s", url)
+        return
+    try:
+        if not webbrowser.open(url, new=1, autoraise=True):
+            logger.warning("browser open returned false url=%s", url)
+            return
+        logger.info("opened browser url=%s", url)
+    except Exception as exc:
+        logger.warning("browser open failed url=%s err=%s", url, exc)
+
+
 if __name__ == "__main__":
     from waitress import serve
 
@@ -1114,12 +1154,22 @@ if __name__ == "__main__":
     host = os.environ.get("FLASK_HOST", "127.0.0.1")
     port = int(os.environ.get("FLASK_PORT", "5000"))
     threads = int(os.environ.get("WAITRESS_THREADS", "4"))
+    open_browser = _env_flag("XSXK_OPEN_BROWSER", default=True)
+    url = _public_url(host, port)
     logger.info(
-        "starting xsxk-nuist host=%s port=%s threads=%s access_log=%s log_file=%s",
+        "starting xsxk-nuist host=%s port=%s threads=%s access_log=%s log_file=%s open_browser=%s",
         host,
         port,
         threads,
         os.environ.get("XSXK_ACCESS_LOG", "1"),
         os.environ.get("XSXK_LOG_FILE") or "-",
+        open_browser,
     )
+    if open_browser:
+        threading.Thread(
+            target=_open_browser_when_ready,
+            args=(url, host, port),
+            name="open-browser",
+            daemon=True,
+        ).start()
     serve(app, host=host, port=port, threads=threads)

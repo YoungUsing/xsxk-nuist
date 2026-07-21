@@ -118,7 +118,7 @@ uv run python -m unittest discover -s tests -v
    - macOS Apple Silicon: `xsxk-nuist-macos-arm64`
    - macOS Intel: `xsxk-nuist-macos-x64`
    - Linux x64: `xsxk-nuist-linux-x64`
-3. 浏览器访问 `http://127.0.0.1:5000`
+3. 程序启动后会自动用默认浏览器打开 `http://127.0.0.1:5000`（可用环境变量 `XSXK_OPEN_BROWSER=0` 关闭）
 
 本地自行打包：
 

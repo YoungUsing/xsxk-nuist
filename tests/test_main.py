@@ -6,6 +6,7 @@ import main
 
 STUDENT = {
     "XM": "测试", "XH": "0001", "YXMC": "学院", "ZYMC": "专业",
+    "NJ": "2025", "major": "1334", "college": "12008", "gender": "1",
     "schoolClassName": "班级", "ZXF": 10, "YXXF": 2,
     "electiveBatchList": [{
         "code": "batch", "name": "批次", "canSelect": "1",
@@ -82,6 +83,8 @@ class MainTests(unittest.TestCase):
         self.assertEqual(result.status_code, 200)
         body = result.get_data(as_text=True)
         self.assertIn("sessionStorage.setItem('token','local-proxy')", body)
+        self.assertIn('sessionStorage.setItem("user",JSON.stringify({"name":"测试"', body)
+        self.assertIn('sessionStorage.setItem("currentBatch",JSON.stringify({"code":"batch"', body)
         self.assertIn('/official/profile/js/config.min.js', body)
         self.assertNotIn("sensitive-token-value", body)
 

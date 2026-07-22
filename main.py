@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import re
@@ -99,7 +100,12 @@ def _official_proxy_path(path: str) -> Optional[str]:
     return normalized if normalized.startswith(_OFFICIAL_PROXY_PREFIXES) else None
 
 
-def _rewrite_official_text(text: str, content_type: str, transport: XsxkTransport) -> str:
+def _rewrite_official_text(
+    text: str,
+    content_type: str,
+    transport: XsxkTransport,
+    session_values: Optional[dict[str, Any]] = None,
+) -> str:
     roots = {
         "https://xsxk.nuist.edu.cn/xsxk",
         "http://xsxk.nuist.edu.cn/xsxk",
@@ -114,10 +120,15 @@ def _rewrite_official_text(text: str, content_type: str, transport: XsxkTranspor
     text = text.replace(r"\/xsxk\/", "/official/")
     if "text/html" in content_type:
         marker = "<head>"
-        bootstrap = (
-            "<script>sessionStorage.setItem('token','local-proxy');"
-            "document.cookie='Authorization=local-proxy;path=/official';</script>"
-        )
+        statements = ["sessionStorage.setItem('token','local-proxy')"]
+        for key, value in (session_values or {}).items():
+            serialized = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            serialized = serialized.replace("<", r"\u003c").replace(">", r"\u003e")
+            statements.append(
+                f"sessionStorage.setItem({json.dumps(key)},JSON.stringify({serialized}))"
+            )
+        statements.append("document.cookie='Authorization=local-proxy;path=/official'")
+        bootstrap = f"<script>{';'.join(statements)};</script>"
         if marker in text:
             text = text.replace(marker, marker + bootstrap, 1)
         else:
@@ -163,7 +174,19 @@ def _proxy_official_response(context: dict[str, Any], official_path: str) -> Res
     if any(kind in response_type.lower() for kind in _OFFICIAL_TEXT_TYPES):
         encoding = upstream.encoding or "utf-8"
         text = body.decode(encoding, errors="replace")
-        body = _rewrite_official_text(text, response_type.lower(), transport).encode(encoding)
+        session_values = None
+        if official_path == "elective/grablessons":
+            batch = _find_batch(context, request.args.get("batchId", ""))
+            session_values = {
+                "user": context.get("official_user") or {},
+                "currentBatch": batch or {},
+            }
+        body = _rewrite_official_text(
+            text,
+            response_type.lower(),
+            transport,
+            session_values,
+        ).encode(encoding)
 
     response = Response(body, status=upstream.status_code, content_type=response_type)
     for name in ("Cache-Control", "ETag", "Last-Modified"):
@@ -242,6 +265,15 @@ def _set_auth_context(
     context = {
         "token": token,
         "student": _student_view(student),
+        "official_user": {
+            "name": student.get("XM"),
+            "grade": student.get("NJ"),
+            "major": student.get("major"),
+            "majorName": student.get("ZYMC"),
+            "college": student.get("college"),
+            "collegeName": student.get("YXMC"),
+            "gender": student.get("gender"),
+        },
         "categories": {},
         "transport": transport_map.get(primary_channel, primary_transport),
         "use_vpn": primary_channel == "vpn",

@@ -18,6 +18,10 @@ if (-not $SkipSync) {
 }
 Write-Host "==> install pyinstaller"
 uv pip install pyinstaller
+$Version = (uv version --short).Trim()
+if ($Version -notmatch '^\d+\.\d+\.\d+([._-][0-9A-Za-z.-]+)?$') {
+  throw "Invalid project version: $Version"
+}
 Write-Host "==> pyinstaller xsxk-nuist.spec"
 uv run pyinstaller --noconfirm --clean xsxk-nuist.spec
 
@@ -31,13 +35,11 @@ if (-not (Test-Path $src)) {
 }
 
 $ext = if ($Os -eq "windows") { ".exe" } else { "" }
-$named = Join-Path $Root "dist/release/xsxk-nuist-$Os-$Arch$ext"
-$plain = Join-Path $Root "dist/release/xsxk-nuist$ext"
+$named = Join-Path $Root "dist/release/xsxk-nuist-v$Version-$Os-$Arch$ext"
 Copy-Item $src $named -Force
-Copy-Item $src $plain -Force
 
 Write-Host ""
 Write-Host "Built:"
 Get-ChildItem (Join-Path $Root "dist/release") | Format-Table Name, Length, LastWriteTime
 Write-Host "Primary: $named"
-Write-Host "Run: .\\dist\\release\\xsxk-nuist$ext"
+Write-Host "Run: $named"

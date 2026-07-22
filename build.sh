@@ -32,6 +32,11 @@ echo "==> uv sync --frozen"
 uv sync --frozen
 echo "==> install pyinstaller"
 uv pip install pyinstaller
+VERSION="$(uv version --short)"
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([._-][0-9A-Za-z.-]+)?$ ]]; then
+  echo "Invalid project version: $VERSION" >&2
+  exit 1
+fi
 echo "==> pyinstaller xsxk-nuist.spec"
 uv run pyinstaller --noconfirm --clean xsxk-nuist.spec
 
@@ -45,15 +50,14 @@ if [[ ! -f "$SRC" ]]; then
   exit 1
 fi
 
-OUT="dist/release/xsxk-nuist-${OS_TAG}-${ARCH_TAG}${EXT}"
+OUT="dist/release/xsxk-nuist-v${VERSION}-${OS_TAG}-${ARCH_TAG}${EXT}"
 cp "$SRC" "$OUT"
-cp "$SRC" "dist/release/xsxk-nuist${EXT}"
 if [[ -z "$EXT" ]]; then
-  chmod +x "$OUT" "dist/release/xsxk-nuist${EXT}" || true
+  chmod +x "$OUT" || true
 fi
 
 echo
 echo "Built:"
 ls -lh dist/release
 echo "Primary: $OUT"
-echo "Run: ./dist/release/xsxk-nuist${EXT}"
+echo "Run: ./$OUT"

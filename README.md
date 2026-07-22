@@ -122,9 +122,9 @@ uv run python -m unittest discover -s tests -v
 
 1. 打开 [Releases](https://github.com/YoungUsing/xsxk-nuist/releases)
 2. 下载对应平台文件并运行
-   - Windows: `xsxk-nuist-windows-x64.exe`
-   - macOS (Apple Silicon): `xsxk-nuist-macos-arm64`
-   - Linux x64: `xsxk-nuist-linux-x64`
+   - Windows: `xsxk-nuist-v0.1.1-windows-x64.exe`
+   - macOS (Apple Silicon): `xsxk-nuist-v0.1.1-macos-arm64`
+   - Linux x64: `xsxk-nuist-v0.1.1-linux-x64`
 3. 程序启动后会自动用默认浏览器打开 `http://127.0.0.1:5000`（可用环境变量 `XSXK_OPEN_BROWSER=0` 关闭）
 
 本地自行打包：

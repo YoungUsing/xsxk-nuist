@@ -19,6 +19,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve release version
+        id: version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            version="${GITHUB_REF_NAME}"
+          elif [[ -n "${INPUT_TAG}" ]]; then
+            version="${INPUT_TAG}"
+          else
+            version="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          fi
+          version="${version#v}"
+          if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([._-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release version: ${version}" >&2
+            exit 1
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -34,7 +60,7 @@ jobs:
           uv run python -m unittest discover -s tests -q
 
   build:
-    needs: test
+    needs: [metadata, test]
     strategy:
       fail-fast: false
       matrix:
@@ -42,15 +68,15 @@ jobs:
           - os: windows-latest
             os_tag: windows
             arch_tag: x64
-            artifact: xsxk-nuist-windows-x64.exe
+            extension: .exe
           - os: macos-latest
             os_tag: macos
             arch_tag: arm64
-            artifact: xsxk-nuist-macos-arm64
+            extension: ""
           - os: ubuntu-22.04
             os_tag: linux
             arch_tag: x64
-            artifact: xsxk-nuist-linux-x64
+            extension: ""
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -67,27 +93,29 @@ jobs:
           uv pip install pyinstaller
 
       - name: Build standalone binary
+        id: artifact
         shell: bash
         run: |
           set -euo pipefail
           uv run pyinstaller --noconfirm --clean xsxk-nuist.spec
           mkdir -p dist/release
+          artifact="xsxk-nuist-v${{ needs.metadata.outputs.version }}-${{ matrix.os_tag }}-${{ matrix.arch_tag }}${{ matrix.extension }}"
           if [[ "${{ matrix.os_tag }}" == "windows" ]]; then
             src="dist/xsxk-nuist.exe"
-            out="dist/release/${{ matrix.artifact }}"
           else
             src="dist/xsxk-nuist"
-            out="dist/release/${{ matrix.artifact }}"
             chmod +x "$src"
           fi
+          out="dist/release/${artifact}"
           cp "$src" "$out"
+          echo "name=${artifact}" >> "${GITHUB_OUTPUT}"
           ls -lh dist/release
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: dist/release/${{ matrix.artifact }}
+          name: ${{ steps.artifact.outputs.name }}
+          path: dist/release/${{ steps.artifact.outputs.name }}
           if-no-files-found: error
           retention-days: 14
 
@@ -111,7 +139,7 @@ jobs:
           find release-assets -type f -print
           find release-assets -type f -exec cp {} dist/release/ \;
           ls -lah dist/release
-          chmod +x dist/release/xsxk-nuist-linux-x64 dist/release/xsxk-nuist-macos-arm64 || true
+          chmod +x dist/release/xsxk-nuist-v*-linux-x64 dist/release/xsxk-nuist-v*-macos-arm64 || true
 
       - name: Resolve tag
         id: meta
@@ -129,9 +157,9 @@ jobs:
           name: ${{ steps.meta.outputs.tag }}
           generate_release_notes: true
           files: |
-            dist/release/xsxk-nuist-windows-x64.exe
-            dist/release/xsxk-nuist-macos-arm64
-            dist/release/xsxk-nuist-linux-x64
+            dist/release/xsxk-nuist-v*-windows-x64.exe
+            dist/release/xsxk-nuist-v*-macos-arm64
+            dist/release/xsxk-nuist-v*-linux-x64
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

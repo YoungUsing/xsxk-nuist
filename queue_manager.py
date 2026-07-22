@@ -321,6 +321,57 @@ class QueueManager:
             jobs = [self._public_job(job) for job in self._jobs.values() if job["owner"] == owner]
         return sorted(jobs, key=lambda item: item["createdAt"])
 
+    def update_job_config(
+        self,
+        owner: str,
+        job_id: str,
+        *,
+        max_attempts: int,
+        min_interval_ms: int,
+        max_interval_ms: int,
+        first_offset_ms: int,
+        interval_mode: str,
+    ) -> dict[str, Any]:
+        mode = self._normalize_interval_mode(interval_mode)
+        with self._condition:
+            job = self._jobs.get(job_id)
+            if not job or job["owner"] != owner:
+                raise KeyError(job_id)
+            if job["status"] not in {"waiting", "preparing", "retry_wait"}:
+                raise ValueError("任务当前状态不可修改")
+            if max_attempts <= int(job.get("attempts") or 0):
+                raise ValueError("尝试次数须大于已执行次数")
+
+            job["maxAttempts"] = max_attempts
+            job["minIntervalMs"] = min_interval_ms
+            job["maxIntervalMs"] = (
+                max_interval_ms if mode == "random" else min_interval_ms
+            )
+            job["firstOffsetMs"] = first_offset_ms
+            job["intervalMode"] = mode
+
+            now = self.clock.now_ms() or int(time.time() * 1000)
+            if job["status"] == "waiting":
+                first_at = job["startTime"] + first_offset_ms
+                job["nextAttemptAt"] = max(first_at, now) if job["prepared"] else first_at
+            elif job["status"] == "retry_wait":
+                job["nextAttemptAt"] = now + self._next_retry_delay_ms(job)
+            job["updatedAt"] = int(time.time() * 1000)
+            result = self._public_job(job)
+            self._condition.notify_all()
+
+        logger.info(
+            "job config updated id=%s xh=%s attempts=%s mode=%s interval=%s-%s offset=%s",
+            job_id,
+            owner,
+            max_attempts,
+            mode,
+            min_interval_ms,
+            result["maxIntervalMs"],
+            first_offset_ms,
+        )
+        return result
+
     def confirm_from_websocket(
         self,
         owner: str,

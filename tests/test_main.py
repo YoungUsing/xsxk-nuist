@@ -468,6 +468,44 @@ class MainTests(unittest.TestCase):
         self.assertEqual(result.status_code, 201)
         self.assertEqual(fake.add_job.call_args.kwargs["first_offset_ms"], -50)
 
+    def test_queue_updates_retry_configuration(self):
+        self.login()
+        fake = Mock()
+        fake.update_job_config.return_value = {
+            "id": "job", "status": "waiting", "maxAttempts": 5,
+            "intervalMode": "fixed", "minIntervalMs": 80,
+            "maxIntervalMs": 80, "firstOffsetMs": -50,
+        }
+        with patch.object(main, "queue_manager", fake):
+            result = self.client.patch("/api/queue/job", json={
+                "maxAttempts": 5, "intervalMode": "fixed",
+                "minIntervalMs": 80, "maxIntervalMs": 999,
+                "firstOffsetMs": -50,
+            })
+
+        self.assertEqual(result.status_code, 200)
+        fake.update_job_config.assert_called_once_with(
+            "0001", "job", max_attempts=5, interval_mode="fixed",
+            min_interval_ms=80, max_interval_ms=80, first_offset_ms=-50,
+        )
+
+    def test_queue_update_rejects_invalid_values_and_state(self):
+        self.login()
+        invalid = self.client.patch("/api/queue/job", json={
+            "maxAttempts": 5, "intervalMode": "random",
+            "minIntervalMs": 500, "maxIntervalMs": 100,
+        })
+        self.assertEqual(invalid.status_code, 400)
+
+        fake = Mock()
+        fake.update_job_config.side_effect = ValueError("任务当前状态不可修改")
+        with patch.object(main, "queue_manager", fake):
+            conflict = self.client.patch("/api/queue/job", json={
+                "maxAttempts": 5, "intervalMode": "fixed", "minIntervalMs": 80,
+            })
+        self.assertEqual(conflict.status_code, 409)
+        self.assertIn("当前状态不可修改", conflict.json["error"])
+
     def test_queue_rejects_bad_offset(self):
 
         self.login(); self.refresh()

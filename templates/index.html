@@ -20,6 +20,7 @@
         .queue-item { border-top: 1px solid #dee2e6; padding: 10px 0; }
         .queue-item:first-child { border-top: 0; }
         .queue-meta { font-size: .82rem; color: #5c636a; }
+        .queue-item-actions { flex: 0 0 auto; }
         .course-row { cursor: pointer; }
         .course-row:hover { background: #f5f7fa; }
         .course-row.course-row-selected,
@@ -310,6 +311,51 @@
         </div>
     </div>
 
+    <div class="modal fade" id="queueEditModal" tabindex="-1" aria-labelledby="queueEditModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <form class="modal-content" id="queueEditForm">
+                <div class="modal-header">
+                    <div>
+                        <h2 class="modal-title fs-5" id="queueEditModalLabel">修改抢课方式</h2>
+                        <div class="small text-muted" id="queueEditCourseName"></div>
+                    </div>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="row g-3">
+                        <div class="col-6">
+                            <label class="form-label" for="editMaxAttemptsInput">尝试次数</label>
+                            <input class="form-control" type="number" id="editMaxAttemptsInput" min="1" max="10" required>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label" for="editIntervalModeSelect">间隔模式</label>
+                            <select class="form-select" id="editIntervalModeSelect">
+                                <option value="random">随机间隔</option>
+                                <option value="fixed">等间隔</option>
+                            </select>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label" for="editMinIntervalInput" id="editMinIntervalLabel">最小间隔 ms</label>
+                            <input class="form-control" type="number" id="editMinIntervalInput" min="10" max="5000" required>
+                        </div>
+                        <div class="col-6" id="editMaxIntervalField">
+                            <label class="form-label" for="editMaxIntervalInput">最大间隔 ms</label>
+                            <input class="form-control" type="number" id="editMaxIntervalInput" min="10" max="5000" required>
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label" for="editFirstOffsetInput">首请求偏移 ms</label>
+                            <input class="form-control" type="number" id="editFirstOffsetInput" min="-60000" max="60000" required>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">取消</button>
+                    <button type="submit" class="btn btn-primary" id="saveQueueEditBtn">保存修改</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
     <script>
         const state = {
@@ -333,7 +379,8 @@
             queueInitialized: false,
             queuePoll: null,
             timeTimer: null,
-            pendingWithdrawal: null
+            pendingWithdrawal: null,
+            pendingQueueEdit: null
         };
 
         const toastElement = document.getElementById('liveToast');
@@ -341,7 +388,9 @@
         const logoutModal = new bootstrap.Modal(document.getElementById('logoutModal'));
         const withdrawModal = new bootstrap.Modal(document.getElementById('withdrawModal'));
         const switchVpnModal = new bootstrap.Modal(document.getElementById('switchVpnModal'));
+        const queueEditModal = new bootstrap.Modal(document.getElementById('queueEditModal'));
         const activeQueueStates = new Set(['waiting', 'preparing', 'submitting', 'retry_wait', 'submitted']);
+        const editableQueueStates = new Set(['waiting', 'preparing', 'retry_wait']);
         const queueStatus = {
             waiting: ['等待开始', 'text-bg-secondary'],
             preparing: ['刷新参数', 'text-bg-info'],
@@ -886,13 +935,21 @@
         }
 
         function retryConfiguration() {
-            const maxAttempts = Number(document.getElementById('maxAttemptsInput').value);
-            const intervalMode = document.getElementById('intervalModeSelect').value === 'fixed' ? 'fixed' : 'random';
-            const minIntervalMs = Number(document.getElementById('minIntervalInput').value);
-            const maxIntervalMs = intervalMode === 'fixed'
-                ? minIntervalMs
-                : Number(document.getElementById('maxIntervalInput').value);
-            const firstOffsetMs = Number(document.getElementById('firstOffsetInput').value);
+            return validateRetryConfiguration(
+                document.getElementById('maxAttemptsInput').value,
+                document.getElementById('intervalModeSelect').value,
+                document.getElementById('minIntervalInput').value,
+                document.getElementById('maxIntervalInput').value,
+                document.getElementById('firstOffsetInput').value
+            );
+        }
+
+        function validateRetryConfiguration(maxAttemptsValue, intervalModeValue, minIntervalValue, maxIntervalValue, firstOffsetValue) {
+            const maxAttempts = Number(maxAttemptsValue);
+            const intervalMode = intervalModeValue === 'fixed' ? 'fixed' : 'random';
+            const minIntervalMs = Number(minIntervalValue);
+            const maxIntervalMs = intervalMode === 'fixed' ? minIntervalMs : Number(maxIntervalValue);
+            const firstOffsetMs = Number(firstOffsetValue);
             if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10) {
                 throw new Error('尝试次数需为 1-10 的整数');
             }
@@ -909,6 +966,22 @@
                 throw new Error('首请求偏移需为 -60000~60000 ms');
             }
             return { maxAttempts, intervalMode, minIntervalMs, maxIntervalMs, firstOffsetMs };
+        }
+
+        function editRetryConfiguration() {
+            return validateRetryConfiguration(
+                document.getElementById('editMaxAttemptsInput').value,
+                document.getElementById('editIntervalModeSelect').value,
+                document.getElementById('editMinIntervalInput').value,
+                document.getElementById('editMaxIntervalInput').value,
+                document.getElementById('editFirstOffsetInput').value
+            );
+        }
+
+        function updateEditIntervalModeUi() {
+            const fixed = document.getElementById('editIntervalModeSelect').value === 'fixed';
+            document.getElementById('editMinIntervalLabel').textContent = fixed ? '间隔 ms' : '最小间隔 ms';
+            document.getElementById('editMaxIntervalField').hidden = fixed;
         }
 
         async function createQueueJob(jobData) {
@@ -934,15 +1007,22 @@
             container.innerHTML = state.queueJobs.map(job => {
                 const [label, badgeClass] = queueStatus[job.status] || [job.status, 'text-bg-secondary'];
                 const removable = ['waiting', 'preparing', 'retry_wait', 'submitting'].includes(job.status);
-                return `<div class="queue-item d-flex justify-content-between align-items-center gap-3">
-                    <div><strong>${escapeHtml(job.courseName)}</strong> · ${escapeHtml(job.teacher)}
+                const editable = editableQueueStates.has(job.status);
+                return `<div class="queue-item d-flex flex-wrap justify-content-between align-items-center gap-3">
+                    <div class="flex-grow-1"><strong>${escapeHtml(job.courseName)}</strong> · ${escapeHtml(job.teacher)}
                         <span class="badge ${badgeClass}">${escapeHtml(label)}</span>
                         <div class="queue-meta">${escapeHtml(job.clazzId)} · ${new Date(job.startTime).toLocaleString()} · ${job.attempts}/${job.maxAttempts} 次 · ${job.intervalMode === 'fixed' ? `等间隔 ${job.minIntervalMs}ms` : `随机 ${job.minIntervalMs}-${job.maxIntervalMs}ms`}${job.firstOffsetMs ? ` · 偏移 ${job.firstOffsetMs}ms` : ''} · ${escapeHtml(channelLabel(job.channel || 'direct'))}</div>
                         <div class="queue-meta">${escapeHtml(job.message || '')}${job.warning ? ` · ${escapeHtml(job.warning)}` : ''}</div>
                     </div>
-                    ${removable ? `<button class="btn btn-sm btn-outline-danger cancel-job-btn" data-job-id="${escapeHtml(job.id)}" type="button">取消</button>` : ''}
+                    <div class="queue-item-actions d-flex gap-2">
+                        ${editable ? `<button class="btn btn-sm btn-outline-primary edit-job-btn" data-job-id="${escapeHtml(job.id)}" type="button">编辑</button>` : ''}
+                        ${removable ? `<button class="btn btn-sm btn-outline-danger cancel-job-btn" data-job-id="${escapeHtml(job.id)}" type="button">取消</button>` : ''}
+                    </div>
                 </div>`;
             }).join('');
+            container.querySelectorAll('.edit-job-btn').forEach(button => {
+                button.addEventListener('click', () => openQueueEditor(button.dataset.jobId));
+            });
             container.querySelectorAll('.cancel-job-btn').forEach(button => {
                 button.addEventListener('click', () => cancelQueueJob(button.dataset.jobId));
             });
@@ -977,6 +1057,43 @@
             const { data } = await apiFetch(`/api/queue/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
             if (!data.success) showToast(data.error || '取消失败', true);
             await loadQueue();
+        }
+
+        function openQueueEditor(jobId) {
+            const job = state.queueJobs.find(item => item.id === jobId);
+            if (!job || !editableQueueStates.has(job.status)) return;
+            state.pendingQueueEdit = jobId;
+            document.getElementById('queueEditCourseName').textContent = `${job.courseName} · ${job.teacher} · ${channelLabel(job.channel || 'direct')}`;
+            document.getElementById('editMaxAttemptsInput').value = job.maxAttempts;
+            document.getElementById('editIntervalModeSelect').value = job.intervalMode === 'fixed' ? 'fixed' : 'random';
+            document.getElementById('editMinIntervalInput').value = job.minIntervalMs;
+            document.getElementById('editMaxIntervalInput').value = job.maxIntervalMs;
+            document.getElementById('editFirstOffsetInput').value = job.firstOffsetMs || 0;
+            updateEditIntervalModeUi();
+            queueEditModal.show();
+        }
+
+        async function updateQueueJob(event) {
+            event.preventDefault();
+            const jobId = state.pendingQueueEdit;
+            if (!jobId) return;
+            const button = document.getElementById('saveQueueEditBtn');
+            button.disabled = true;
+            try {
+                const { data } = await apiFetch(`/api/queue/${encodeURIComponent(jobId)}`, {
+                    method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(editRetryConfiguration())
+                });
+                if (!data.success) throw new Error(data.error || '修改失败');
+                queueEditModal.hide();
+                state.pendingQueueEdit = null;
+                showToast('抢课方式已更新');
+                await loadQueue();
+            } catch (error) {
+                showToast(error.message || '修改失败', true);
+            } finally {
+                button.disabled = false;
+            }
         }
 
         function startQueuePolling() {
@@ -1016,6 +1133,8 @@
                         document.getElementById('batchSelect').addEventListener('change', refreshBatch);
         document.getElementById('loadCoursesBtn').addEventListener('click', () => loadCourses(1));
         document.getElementById('intervalModeSelect').addEventListener('change', updateIntervalModeUi);
+        document.getElementById('editIntervalModeSelect').addEventListener('change', updateEditIntervalModeUi);
+        document.getElementById('queueEditForm').addEventListener('submit', updateQueueJob);
         document.getElementById('clearQueueBtn').addEventListener('click', async () => {
             const { data } = await apiFetch('/api/queue/clear', { method: 'POST' });
             if (!data.success) showToast(data.error || '清空失败', true);

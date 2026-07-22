@@ -256,6 +256,68 @@ class QueueManagerTests(unittest.TestCase):
         self.assertEqual(internal["nextAttemptAt"], expected)
         manager.shutdown()
 
+    def test_update_waiting_job_configuration_reschedules_first_attempt(self):
+        manager = self.make_manager(lambda *args: {"submitted": True, "message": "ok"})
+        job = self.add(manager)
+        internal = manager._jobs[job["id"]]
+
+        updated = manager.update_job_config(
+            "student",
+            job["id"],
+            max_attempts=4,
+            min_interval_ms=80,
+            max_interval_ms=300,
+            first_offset_ms=-250,
+            interval_mode="random",
+        )
+
+        self.assertEqual(updated["maxAttempts"], 4)
+        self.assertEqual(updated["minIntervalMs"], 80)
+        self.assertEqual(updated["maxIntervalMs"], 300)
+        self.assertEqual(updated["firstOffsetMs"], -250)
+        self.assertEqual(internal["nextAttemptAt"], internal["startTime"] - 250)
+        manager.shutdown()
+
+    def test_update_retry_wait_job_uses_new_interval(self):
+        manager = self.make_manager(lambda *args: {"submitted": False, "retryable": True})
+        job = self.add(manager)
+        internal = manager._jobs[job["id"]]
+        internal["attempts"] = 2
+        internal["status"] = "retry_wait"
+
+        updated = manager.update_job_config(
+            "student",
+            job["id"],
+            max_attempts=5,
+            min_interval_ms=120,
+            max_interval_ms=999,
+            first_offset_ms=0,
+            interval_mode="fixed",
+        )
+
+        self.assertEqual(updated["maxIntervalMs"], 120)
+        self.assertEqual(internal["nextAttemptAt"], manager.clock.now_ms() + 120)
+        manager.shutdown()
+
+    def test_update_job_rejects_ineligible_status_and_attempt_limit(self):
+        manager = self.make_manager(lambda *args: {})
+        job = self.add(manager)
+        internal = manager._jobs[job["id"]]
+        internal["status"] = "submitted"
+        with self.assertRaisesRegex(ValueError, "当前状态不可修改"):
+            manager.update_job_config(
+                "student", job["id"], max_attempts=3, min_interval_ms=50,
+                max_interval_ms=100, first_offset_ms=0, interval_mode="random",
+            )
+        internal["status"] = "retry_wait"
+        internal["attempts"] = 3
+        with self.assertRaisesRegex(ValueError, "须大于已执行次数"):
+            manager.update_job_config(
+                "student", job["id"], max_attempts=3, min_interval_ms=50,
+                max_interval_ms=100, first_offset_ms=0, interval_mode="random",
+            )
+        manager.shutdown()
+
     def test_prepare_respects_first_offset(self):
         manager = self.make_manager(lambda *args: {"submitted": True, "message": "ok"})
         job = manager.add_job(

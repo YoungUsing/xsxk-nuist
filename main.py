@@ -728,6 +728,35 @@ def _valid_int(value: Any, minimum: int, maximum: int) -> Optional[int]:
     return parsed if minimum <= parsed <= maximum else None
 
 
+def _retry_configuration(data: dict[str, Any]) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    max_attempts = _valid_int(data.get("maxAttempts", 10), 1, 10)
+    interval_mode_raw = data.get("intervalMode") or data.get("interval_mode") or "random"
+    interval_mode = QueueManager._normalize_interval_mode(interval_mode_raw)
+    min_interval = _valid_int(data.get("minIntervalMs", 10), 10, 5000)
+    default_max = min_interval if interval_mode == "fixed" else 500
+    max_interval = _valid_int(data.get("maxIntervalMs", default_max), 10, 5000)
+    first_offset = _valid_int(
+        data.get("firstOffsetMs", data.get("first_offset_ms", 0)),
+        -60_000,
+        60_000,
+    )
+    if first_offset is None:
+        return None, "首请求偏移无效（-60000~60000 ms）"
+    if None in (max_attempts, min_interval, max_interval):
+        return None, "重试参数无效"
+    if interval_mode == "fixed":
+        max_interval = min_interval
+    elif min_interval > max_interval:
+        return None, "随机间隔下限不能大于上限"
+    return {
+        "max_attempts": max_attempts,
+        "interval_mode": interval_mode,
+        "min_interval_ms": min_interval,
+        "max_interval_ms": max_interval,
+        "first_offset_ms": first_offset,
+    }, None
+
+
 
 def _auto_login_with_ocr(
     loginname: str,
@@ -1240,17 +1269,9 @@ def api_queue():
         selection_options[key] = normalized
     if "needBook" in selection_options and selection_options["needBook"] not in {"0", "1"}:
         return jsonify({"success": False, "error": "教材选择参数无效"}), 400
-    max_attempts = _valid_int(data.get("maxAttempts", 10), 1, 10)
-    interval_mode_raw = data.get("intervalMode") or data.get("interval_mode") or "random"
-    interval_mode = QueueManager._normalize_interval_mode(interval_mode_raw)
-    min_interval = _valid_int(data.get("minIntervalMs", 10), 10, 5000)
-    default_max = min_interval if interval_mode == "fixed" else 500
-    max_interval = _valid_int(
-        data.get("maxIntervalMs", default_max),
-        10,
-        5000,
-    )
-    first_offset = _valid_int(data.get("firstOffsetMs", data.get("first_offset_ms", 0)), -60_000, 60_000)
+    retry_config, retry_error = _retry_configuration(data)
+    if retry_error:
+        return jsonify({"success": False, "error": retry_error}), 400
     batch = _find_batch(context, batch_id) if isinstance(batch_id, str) else None
     if not batch or not batch.get("beginTime"):
         return jsonify({"success": False, "error": "批次不存在或缺少开始时间"}), 400
@@ -1270,14 +1291,6 @@ def api_queue():
         return jsonify({"success": False, "error": "教学班参数不完整"}), 400
     if not all(isinstance(value, str) and len(value) <= 200 for value in (course_name, teacher)):
         return jsonify({"success": False, "error": "课程显示信息无效"}), 400
-    if first_offset is None:
-        return jsonify({"success": False, "error": "首请求偏移无效（-60000~60000 ms）"}), 400
-    if None in (max_attempts, min_interval, max_interval):
-        return jsonify({"success": False, "error": "重试参数无效"}), 400
-    if interval_mode == "fixed":
-        max_interval = min_interval
-    elif min_interval > max_interval:
-        return jsonify({"success": False, "error": "随机间隔下限不能大于上限"}), 400
     requested = _parse_channels(data, default_vpn=bool(context.get("use_vpn")))
     available = set(_context_channels(context))
     selected = [channel for channel in requested if channel in available]
@@ -1306,11 +1319,7 @@ def api_queue():
                 secret_val=secret_val,
                 course_name=course_name,
                 teacher=teacher,
-                max_attempts=max_attempts,
-                min_interval_ms=min_interval,
-                max_interval_ms=max_interval,
-                first_offset_ms=first_offset,
-                interval_mode=interval_mode,
+                **retry_config,
                 selection_options=selection_options,
                 transport=transport,
                 channel=channel,
@@ -1355,6 +1364,26 @@ def api_queue_delete(job_id: str):
     except KeyError:
         return jsonify({"success": False, "error": "任务不存在"}), 404
     return jsonify({"success": True, "cancelled": cancelled})
+
+
+@app.route("/api/queue/<job_id>", methods=["PATCH"])
+def api_queue_update(job_id: str):
+    context, error = _require_auth()
+    if error:
+        return error
+    data = _json_object()
+    if data is None:
+        return jsonify({"success": False, "error": "请求体必须是 JSON 对象"}), 400
+    retry_config, retry_error = _retry_configuration(data)
+    if retry_error:
+        return jsonify({"success": False, "error": retry_error}), 400
+    try:
+        job = queue_manager.update_job_config(_owner(context), job_id, **retry_config)
+    except KeyError:
+        return jsonify({"success": False, "error": "任务不存在"}), 404
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 409
+    return jsonify({"success": True, "job": job})
 
 
 @app.route("/api/queue/clear", methods=["POST"])

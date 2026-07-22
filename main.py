@@ -107,7 +107,11 @@ def _rewrite_official_text(text: str, content_type: str, transport: XsxkTranspor
     }
     for root in sorted(roots, key=len, reverse=True):
         text = text.replace(root, "/official")
+        escaped_root = root.replace("/", r"\/")
+        text = text.replace(escaped_root + r"\/", "/official/")
+        text = text.replace(escaped_root, "/official")
     text = text.replace("/xsxk/", "/official/")
+    text = text.replace(r"\/xsxk\/", "/official/")
     if "text/html" in content_type:
         marker = "<head>"
         bootstrap = (

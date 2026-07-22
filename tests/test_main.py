@@ -91,6 +91,19 @@ class MainTests(unittest.TestCase):
         self.assertEqual(kwargs["headers"]["batchId"], "batch")
         self.assertNotIn("Cookie", kwargs["headers"])
 
+    def test_official_page_rewrites_javascript_escaped_service_urls(self):
+        transport = main.XsxkTransport()
+        html = r'''<html><head></head><script>
+            window.baseServiceUrl = "https:\/\/xsxk.nuist.edu.cn\/xsxk\/profile";
+            axios.defaults.baseURL = "https:\/\/xsxk.nuist.edu.cn\/xsxk";
+        </script></html>'''
+
+        rewritten = main._rewrite_official_text(html, "text/html", transport)
+
+        self.assertIn('window.baseServiceUrl = "/official/profile"', rewritten)
+        self.assertIn('axios.defaults.baseURL = "/official"', rewritten)
+        self.assertNotIn("xsxk.nuist.edu.cn", rewritten)
+
     def test_official_page_rejects_unknown_batch_and_path(self):
         self.login()
         batch = self.client.get("/official/elective/grablessons?batchId=unknown")

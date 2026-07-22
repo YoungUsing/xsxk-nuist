@@ -144,10 +144,6 @@ jobs:
           macos="xsxk-nuist-v${VERSION}-macos-arm64"
           linux="xsxk-nuist-v${VERSION}-linux-x64"
           chmod +x "dist/release/${linux}" "dist/release/${macos}"
-          (
-            cd dist/release
-            sha256sum "${windows}" "${macos}" "${linux}" > SHA256SUMS.txt
-          )
           cat > dist/release/release-body.md <<EOF
           ## 下载
 
@@ -159,17 +155,9 @@ jobs:
 
           ## 运行
 
-          - **Windows**：下载 `.exe` 后直接运行。
+          - **Windows**：下载 Windows 可执行文件后直接运行。
           - **macOS / Linux**：下载后执行 \`chmod +x <文件名>\`，再从终端启动。
-          - 程序默认在本机打开 \`http://127.0.0.1:5000\`，登录信息和 Token 不会写入 Release 文件。
-
-          ## SHA-256
-
-          \`SHA256SUMS.txt\` 已作为附件提供：
-
-          \`\`\`text
-          $(cat dist/release/SHA256SUMS.txt)
-          \`\`\`
+          - 程序启动后打开 \`http://127.0.0.1:5000\`。
 
           ## 变更记录
           EOF
@@ -195,7 +183,6 @@ jobs:
             dist/release/xsxk-nuist-v${{ needs.metadata.outputs.version }}-windows-x64.exe
             dist/release/xsxk-nuist-v${{ needs.metadata.outputs.version }}-macos-arm64
             dist/release/xsxk-nuist-v${{ needs.metadata.outputs.version }}-linux-x64
-            dist/release/SHA256SUMS.txt
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

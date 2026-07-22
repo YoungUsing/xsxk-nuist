@@ -6,6 +6,7 @@ import main
 
 STUDENT = {
     "XM": "测试", "XH": "0001", "YXMC": "学院", "ZYMC": "专业",
+    "NJ": "2025", "major": "1334", "college": "12008", "gender": "1",
     "schoolClassName": "班级", "ZXF": 10, "YXXF": 2,
     "electiveBatchList": [{
         "code": "batch", "name": "批次", "canSelect": "1",
@@ -60,6 +61,62 @@ class MainTests(unittest.TestCase):
     def test_token_login_requires_token(self):
         result = self.client.post("/api/login_token", json={"useVpn": False})
         self.assertEqual(result.status_code, 400)
+
+    def test_official_page_requires_login(self):
+        result = self.client.get("/official/elective/grablessons?batchId=batch")
+        self.assertEqual(result.status_code, 401)
+
+    def test_official_page_reuses_server_token_without_exposing_it(self):
+        self.login()
+        context = next(iter(main._auth_contexts.values()))
+        context["token"] = "sensitive-token-value"
+        upstream = Mock()
+        upstream.status_code = 200
+        upstream.headers = {"Content-Type": "text/html; charset=utf-8"}
+        upstream.encoding = "utf-8"
+        upstream.content = (
+            b'<html><head></head><script src="https://xsxk.nuist.edu.cn/xsxk/profile/js/config.min.js"></script></html>'
+        )
+        with patch.object(main.XsxkTransport, "request", return_value=upstream) as request_fn:
+            result = self.client.get(
+                "/official/elective/grablessons?batchId=batch",
+                headers={"batchId": "batch"},
+            )
+        self.assertEqual(result.status_code, 200)
+        body = result.get_data(as_text=True)
+        self.assertIn("sessionStorage.setItem('token','local-proxy')", body)
+        self.assertIn('sessionStorage.setItem("user",JSON.stringify({"name":"测试"', body)
+        self.assertIn('sessionStorage.setItem("currentBatch",JSON.stringify({"code":"batch"', body)
+        self.assertIn('/official/profile/js/config.min.js', body)
+        self.assertNotIn("sensitive-token-value", body)
+
+        kwargs = request_fn.call_args.kwargs
+        self.assertEqual(kwargs["headers"]["Authorization"], "sensitive-token-value")
+        self.assertEqual(kwargs["cookies"]["Authorization"], "sensitive-token-value")
+        self.assertEqual(kwargs["headers"]["batchId"], "batch")
+        self.assertNotIn("Cookie", kwargs["headers"])
+
+    def test_official_page_rewrites_javascript_escaped_service_urls(self):
+        transport = main.XsxkTransport()
+        html = r'''<html><head></head><script>
+            window.baseServiceUrl = "https:\/\/xsxk.nuist.edu.cn\/xsxk\/profile";
+            axios.defaults.baseURL = "https:\/\/xsxk.nuist.edu.cn\/xsxk";
+        </script></html>'''
+
+        rewritten = main._rewrite_official_text(html, "text/html", transport)
+
+        self.assertIn('window.baseServiceUrl = "/official/profile"', rewritten)
+        self.assertIn('axios.defaults.baseURL = "/official"', rewritten)
+        self.assertNotIn("xsxk.nuist.edu.cn", rewritten)
+
+    def test_official_page_rejects_unknown_batch_and_path(self):
+        self.login()
+        batch = self.client.get("/official/elective/grablessons?batchId=unknown")
+        path = self.client.get("/official/admin/index.html")
+        login = self.client.post("/official/auth/login")
+        self.assertEqual(batch.status_code, 400)
+        self.assertEqual(path.status_code, 404)
+        self.assertEqual(login.status_code, 404)
 
     def test_token_login_vpn_requires_credentials(self):
         with patch.object(main, "login_with_token") as token_login:

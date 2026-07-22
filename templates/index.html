@@ -329,6 +329,7 @@
             onlineCount: null,
             uncertaintyMs: null,
             queueJobs: [],
+            queueInitialized: false,
             queuePoll: null,
             timeTimer: null,
             pendingWithdrawal: null
@@ -581,6 +582,7 @@
             state.categories = [];
             state.selectedType = null;
             state.queueJobs = [];
+            state.queueInitialized = false;
             document.getElementById('loginStatusText').textContent = '未登录';
             document.getElementById('logoutBtn').hidden = true;
             document.getElementById('switchVpnBtn').hidden = true;
@@ -948,9 +950,24 @@
                 const { response, data } = await apiFetch('/api/queue');
                 if (response.status === 401) return stopQueuePolling();
                 if (!data.success) throw new Error(data.error);
-                state.queueJobs = data.jobs || [];
+                const jobs = data.jobs || [];
+                if (state.queueInitialized) {
+                    const previous = new Map(state.queueJobs.map(job => [job.id, job.status]));
+                    const notifiedClasses = new Set();
+                    for (const job of jobs) {
+                        if (job.status !== 'selected' || previous.get(job.id) === 'selected') continue;
+                        const key = job.clazzId || job.id;
+                        if (notifiedClasses.has(key)) continue;
+                        notifiedClasses.add(key);
+                        const source = job.confirmationSource === 'websocket'
+                            ? '（WebSocket 确认）' : '';
+                        showToast(`选课成功：${job.courseName}${source}`);
+                    }
+                }
+                state.queueJobs = jobs;
+                state.queueInitialized = true;
                 renderQueue();
-                            } catch { /* polling retries on the next tick */ }
+            } catch { /* polling retries on the next tick */ }
         }
 
         async function cancelQueueJob(jobId) {

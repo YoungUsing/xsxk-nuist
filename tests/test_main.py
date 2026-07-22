@@ -52,6 +52,8 @@ class MainTests(unittest.TestCase):
         password_login.assert_not_called()
         status = self.client.get("/api/status")
         self.assertTrue(status.json["logged_in"])
+        self.assertFalse(status.json["websocket"]["connected"])
+        self.assertEqual(status.json["websocket"]["channel"], "direct")
         context = next(iter(main._auth_contexts.values()))
         self.assertEqual(context["token"], "school-token")
 
@@ -386,6 +388,54 @@ class MainTests(unittest.TestCase):
         result = self.client.post("/api/switch_transport", json={"channels": ["direct", "vpn"]})
         self.assertEqual(result.status_code, 400)
         self.assertTrue(result.json.get("need_password") or "密码" in result.json.get("error", ""))
+
+    def test_school_websocket_lifecycle_and_success_callback(self):
+        transport = main.XsxkTransport()
+        context = {
+            "token": "school-token",
+            "student": STUDENT,
+            "transport": transport,
+            "primary": "direct",
+        }
+        client = Mock()
+        client.status.return_value = {
+            "enabled": True,
+            "connected": True,
+            "channel": "direct",
+            "last_error": None,
+            "last_message_at": 123,
+        }
+        queue = Mock()
+        with patch.object(main, "SchoolWebSocketClient", return_value=client) as constructor, \
+             patch.object(main, "queue_manager", queue):
+            main._start_context_websocket(context, force=True)
+            callback = constructor.call_args.kwargs["on_success"]
+            callback("clazz", "course", "选课成功:course", {})
+            self.assertEqual(main._context_websocket_status(context)["connected"], True)
+            main._stop_context_websocket(context)
+
+        client.start.assert_called_once_with()
+        queue.confirm_from_websocket.assert_called_once_with(
+            "0001", "clazz", "选课成功:course"
+        )
+        client.stop.assert_called_once_with()
+
+    def test_switch_transport_reconnects_school_websocket(self):
+        self.login()
+        context = next(iter(main._auth_contexts.values()))
+        websocket_client = Mock(spec=main.SchoolWebSocketClient)
+        context["websocket"] = websocket_client
+        with patch.object(main, "login_with_token", return_value={"token": "token", "student": STUDENT}), \
+             patch.object(main.XsxkTransport, "establish_vpn"):
+            result = self.client.post(
+                "/api/switch_transport",
+                json={"useVpn": True, "password": "pass"},
+            )
+
+        self.assertEqual(result.status_code, 200)
+        websocket_client.update_connection.assert_called_once_with(
+            "token", context["transport"]
+        )
 
     def test_logout_requires_queue_choice(self):
         self.login()

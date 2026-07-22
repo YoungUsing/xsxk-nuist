@@ -26,6 +26,7 @@ from nuist_xsxk_api import (
     use_transport,
 )
 from queue_manager import QueueManager
+from school_websocket import SchoolWebSocketClient
 
 
 def _app_root() -> Path:
@@ -97,6 +98,54 @@ def _auth_context() -> Optional[dict[str, Any]]:
         return _auth_contexts.get(sid)
 
 
+def _stop_context_websocket(context: Optional[dict[str, Any]]) -> None:
+    if not isinstance(context, dict):
+        return
+    client = context.pop("websocket", None)
+    if callable(getattr(client, "stop", None)):
+        client.stop()
+
+
+def _start_context_websocket(
+    context: dict[str, Any], *, force: bool = False
+) -> Optional[SchoolWebSocketClient]:
+    if app.testing and not force:
+        return None
+    owner = _owner(context)
+    auth_token = context.get("token")
+    transport = context.get("transport")
+    if not owner or not isinstance(auth_token, str) or not isinstance(transport, XsxkTransport):
+        return None
+
+    _stop_context_websocket(context)
+    client = SchoolWebSocketClient(
+        owner,
+        auth_token,
+        transport,
+        on_success=lambda clazz_id, _course_name, message, _data: (
+            queue_manager.confirm_from_websocket(owner, clazz_id, message)
+        ),
+    )
+    context["websocket"] = client
+    client.start()
+    return client
+
+
+def _context_websocket_status(context: dict[str, Any]) -> dict[str, Any]:
+    client = context.get("websocket")
+    if callable(getattr(client, "status", None)):
+        return client.status()
+    return {
+        "enabled": not app.testing,
+        "connected": False,
+        "channel": context.get("primary") or (
+            "vpn" if context.get("use_vpn") else "direct"
+        ),
+        "last_error": None,
+        "last_message_at": None,
+    }
+
+
 def _parse_channels(data: Optional[dict[str, Any]], *, default_vpn: bool = False) -> list[str]:
     """Ordered unique channels: direct and/or vpn."""
     if not isinstance(data, dict):
@@ -164,9 +213,13 @@ def _set_auth_context(
     with _auth_lock:
         previous = session.get("sid")
         if isinstance(previous, str):
-            _auth_contexts.pop(previous, None)
+            _stop_context_websocket(_auth_contexts.pop(previous, None))
         _auth_contexts[sid] = context
     session["sid"] = sid
+    try:
+        _start_context_websocket(context)
+    except Exception as exc:
+        logger.warning("school websocket start failed xh=%s err=%s", _owner(context), exc)
     return context
 
 
@@ -271,7 +324,8 @@ def _clear_auth_context() -> None:
     sid = session.get("sid")
     if isinstance(sid, str):
         with _auth_lock:
-            _auth_contexts.pop(sid, None)
+            context = _auth_contexts.pop(sid, None)
+        _stop_context_websocket(context)
     session.clear()
 
 
@@ -648,6 +702,7 @@ def api_status():
             "student": context["student"],
             "use_vpn": links["primary"] == "vpn",
             "links": links,
+            "websocket": _context_websocket_status(context),
         }
     )
 
@@ -1046,6 +1101,10 @@ def api_switch_transport():
         context["use_vpn"] = primary == "vpn"
         context["transport"] = transports_map.get(primary) or context.get("transport")
         # Keep student/token; categories stay valid (same school session).
+
+        websocket_client = context.get("websocket")
+        if callable(getattr(websocket_client, "update_connection", None)):
+            websocket_client.update_connection(auth_token, context["transport"])
 
         owner = _owner(context)
         rebind_result = {"updated": 0, "cancelled": 0}

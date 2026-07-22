@@ -269,6 +269,7 @@ class QueueManager:
                 "updatedAt": now,
                 "submittedAt": None,
                 "confirmedAt": None,
+                "confirmationSource": None,
             }
             result = self._public_job(self._jobs[job_id])
             self._condition.notify_all()
@@ -309,6 +310,7 @@ class QueueManager:
             "updatedAt",
             "submittedAt",
             "confirmedAt",
+            "confirmationSource",
         )
         return {key: job.get(key) for key in allowed}
 
@@ -316,6 +318,39 @@ class QueueManager:
         with self._condition:
             jobs = [self._public_job(job) for job in self._jobs.values() if job["owner"] == owner]
         return sorted(jobs, key=lambda item: item["createdAt"])
+
+    def confirm_from_websocket(
+        self,
+        owner: str,
+        clazz_id: str,
+        message: str = "",
+    ) -> list[dict[str, Any]]:
+        """Apply one school WebSocket success to matching submitted jobs."""
+        target = str(clazz_id or "")
+        if not owner or not target:
+            return []
+        confirmed: list[dict[str, Any]] = []
+        with self._condition:
+            now = int(time.time() * 1000)
+            for job in self._jobs.values():
+                if (
+                    job.get("owner") != owner
+                    or str(job.get("clazzId") or "") != target
+                    or job.get("status") not in ACTIVE_STATES
+                    or int(job.get("attempts") or 0) < 1
+                ):
+                    continue
+                job["confirmedAt"] = now
+                job["confirmationSource"] = "websocket"
+                self._terminal_locked(
+                    job,
+                    "selected",
+                    message or "WebSocket 已确认选中",
+                )
+                confirmed.append(self._public_job(job))
+            if confirmed:
+                self._condition.notify_all()
+        return confirmed
 
     def has_active_jobs(self, owner: str) -> bool:
         with self._condition:
@@ -638,6 +673,7 @@ class QueueManager:
                 return
             if result.get("success") and findClassById(result.get("data"), clazz_id):
                 job["confirmedAt"] = int(time.time() * 1000)
+                job["confirmationSource"] = "polling"
                 logger.info(
                     "job confirmed id=%s xh=%s clazz=%s",
                     job.get("id"),

@@ -12,6 +12,7 @@ dependencies = [
     "python-dotenv>=1.1.0",
     "tzdata>=2025.2",
     "waitress>=3.0.2",
+    "websocket-client>=1.8.0",
 ]
 
 [build-system]
@@ -26,6 +27,7 @@ only-include = [
     "nuist_xsxk_api.py",
     "queue_manager.py",
     "vpnlogin.py",
+    "school_websocket.py",
     "templates",
     "scripts",
 ]
@@ -38,6 +40,7 @@ include = [
     "nuist_xsxk_api.py",
     "queue_manager.py",
     "vpnlogin.py",
+    "school_websocket.py",
     "templates",
     "scripts",
     "tests",

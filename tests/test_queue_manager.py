@@ -79,8 +79,44 @@ class QueueManagerTests(unittest.TestCase):
         manager._confirm_job(job["id"])
         public = manager.list_jobs("student")[0]
         self.assertEqual(public["status"], "selected")
+        self.assertEqual(public["confirmationSource"], "polling")
         self.assertNotIn("auth_token", public)
         self.assertNotIn("secret_val", public)
+        manager.shutdown()
+
+    def test_websocket_success_confirms_matching_submitted_jobs(self):
+        manager = self.make_manager(lambda *args: {})
+        first = self.add(manager)
+        second = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="clazz", secret_val="old", course_name="course", teacher="teacher",
+            max_attempts=3, min_interval_ms=50, max_interval_ms=50, channel="vpn",
+        )
+        for job_id in (first["id"], second["id"]):
+            manager._jobs[job_id]["status"] = "submitted"
+            manager._jobs[job_id]["attempts"] = 1
+
+        confirmed = manager.confirm_from_websocket(
+            "student", "clazz", "选课成功:course"
+        )
+        self.assertEqual(len(confirmed), 2)
+        for job in manager.list_jobs("student"):
+            self.assertEqual(job["status"], "selected")
+            self.assertEqual(job["confirmationSource"], "websocket")
+            self.assertIsNotNone(job["confirmedAt"])
+        manager.shutdown()
+
+    def test_websocket_success_ignores_unsubmitted_and_other_courses(self):
+        manager = self.make_manager(lambda *args: {})
+        self.add(manager)
+        self.assertEqual(manager.confirm_from_websocket("student", "clazz"), [])
+        internal = next(iter(manager._jobs.values()))
+        internal["attempts"] = 1
+        internal["status"] = "submitted"
+        self.assertEqual(manager.confirm_from_websocket("student", "other"), [])
+        self.assertEqual(manager.confirm_from_websocket("other", "clazz"), [])
+        self.assertEqual(internal["status"], "submitted")
         manager.shutdown()
 
     def test_duplicate_allows_other_channel(self):

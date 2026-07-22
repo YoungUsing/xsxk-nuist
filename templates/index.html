@@ -62,6 +62,7 @@
         <section id="statusBar" class="alert alert-secondary d-flex align-items-center justify-content-between gap-2 flex-wrap">
             <span id="loginStatusText">未登录</span>
             <div class="d-flex align-items-center gap-2">
+                <button id="openOfficialBtn" class="btn btn-sm btn-outline-success" type="button" hidden>打开官方选课页面</button>
                 <button id="switchVpnBtn" class="btn btn-sm btn-outline-primary" type="button" hidden>调整链路</button>
                 <button id="logoutBtn" class="btn btn-sm btn-outline-danger" type="button" hidden>退出登录</button>
             </div>
@@ -565,6 +566,7 @@
                 state.student = data.student;
                 setLoginStatusText(data.student, !!(data.use_vpn ?? data.data?.use_vpn), data.links || data.data?.links);
                 document.getElementById('logoutBtn').hidden = false;
+                document.getElementById('openOfficialBtn').hidden = false;
                 document.getElementById('loginCard').hidden = true;
                 document.getElementById('mainPanel').hidden = false;
                 renderStudent();
@@ -583,6 +585,7 @@
             state.queueJobs = [];
             document.getElementById('loginStatusText').textContent = '未登录';
             document.getElementById('logoutBtn').hidden = true;
+            document.getElementById('openOfficialBtn').hidden = true;
             document.getElementById('switchVpnBtn').hidden = true;
             state.useVpn = false;
             state.channels = ['direct'];
@@ -981,6 +984,18 @@
         }
 
         document.getElementById('syncTimeBtn').addEventListener('click', syncServerTime);
+        document.getElementById('openOfficialBtn').addEventListener('click', () => {
+            const batch = currentBatch();
+            if (!batch?.code) {
+                showToast('请先选择批次', true);
+                return;
+            }
+            window.open(
+                `/official/elective/grablessons?batchId=${encodeURIComponent(batch.code)}`,
+                '_blank',
+                'noopener'
+            );
+        });
                         document.getElementById('batchSelect').addEventListener('change', refreshBatch);
         document.getElementById('loadCoursesBtn').addEventListener('click', () => loadCourses(1));
         document.getElementById('intervalModeSelect').addEventListener('change', updateIntervalModeUi);

@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 from typing import Any, Optional
 
-from flask import Flask, jsonify, render_template, request, session
+from flask import Flask, Response, jsonify, render_template, request, session
 
 from captcha import solve_captcha
 from logging_config import redact, setup_logging, should_log_access
@@ -51,6 +51,9 @@ queue_manager = QueueManager()
 _auth_contexts: dict[str, dict[str, Any]] = {}
 _auth_lock = threading.RLock()
 
+_OFFICIAL_PROXY_PREFIXES = ("profile/", "elective/", "web/")
+_OFFICIAL_TEXT_TYPES = ("text/html", "text/css", "javascript")
+
 
 def _boolish(value: Any) -> bool:
     if isinstance(value, bool):
@@ -87,6 +90,87 @@ def _call_with_context(context: Optional[dict[str, Any]], func, *args, **kwargs)
 def _json_object() -> Optional[dict[str, Any]]:
     data = request.get_json(silent=True)
     return data if isinstance(data, dict) else None
+
+
+def _official_proxy_path(path: str) -> Optional[str]:
+    normalized = path.strip().lstrip("/")
+    if not normalized or ".." in normalized.split("/"):
+        return None
+    return normalized if normalized.startswith(_OFFICIAL_PROXY_PREFIXES) else None
+
+
+def _rewrite_official_text(text: str, content_type: str, transport: XsxkTransport) -> str:
+    roots = {
+        "https://xsxk.nuist.edu.cn/xsxk",
+        "http://xsxk.nuist.edu.cn/xsxk",
+        transport.base_url.rstrip("/"),
+    }
+    for root in sorted(roots, key=len, reverse=True):
+        text = text.replace(root, "/official")
+    text = text.replace("/xsxk/", "/official/")
+    if "text/html" in content_type:
+        marker = "<head>"
+        bootstrap = (
+            "<script>sessionStorage.setItem('token','local-proxy');"
+            "document.cookie='Authorization=local-proxy;path=/official';</script>"
+        )
+        if marker in text:
+            text = text.replace(marker, marker + bootstrap, 1)
+        else:
+            text = bootstrap + text
+    return text
+
+
+def _proxy_official_response(context: dict[str, Any], official_path: str) -> Response:
+    transport = context.get("transport")
+    if not isinstance(transport, XsxkTransport):
+        transport = _build_transport(False)
+        context["transport"] = transport
+    headers = {
+        "Accept": request.headers.get("Accept", "*/*"),
+        "Accept-Language": request.headers.get("Accept-Language", "zh-CN,zh;q=0.9"),
+        "Authorization": context["token"],
+        "User-Agent": request.headers.get("User-Agent", "Mozilla/5.0"),
+        "Origin": transport.base_url.rsplit("/xsxk", 1)[0],
+        "Referer": f"{transport.base_url}/elective/index.html",
+    }
+    content_type = request.headers.get("Content-Type")
+    if content_type:
+        headers["Content-Type"] = content_type
+    batch_id = request.headers.get("batchId")
+    if batch_id:
+        headers["batchId"] = batch_id
+    active = use_transport(transport)
+    try:
+        upstream = transport.request(
+            request.method,
+            f"/{official_path}",
+            headers=headers,
+            params=list(request.args.items(multi=True)),
+            data=request.get_data(),
+            cookies={"Authorization": context["token"]},
+            allow_redirects=False,
+        )
+    finally:
+        reset_transport(active)
+
+    response_type = upstream.headers.get("Content-Type", "application/octet-stream")
+    body = upstream.content
+    if any(kind in response_type.lower() for kind in _OFFICIAL_TEXT_TYPES):
+        encoding = upstream.encoding or "utf-8"
+        text = body.decode(encoding, errors="replace")
+        body = _rewrite_official_text(text, response_type.lower(), transport).encode(encoding)
+
+    response = Response(body, status=upstream.status_code, content_type=response_type)
+    for name in ("Cache-Control", "ETag", "Last-Modified"):
+        if name in upstream.headers and "text/html" not in response_type.lower():
+            response.headers[name] = upstream.headers[name]
+    location = upstream.headers.get("Location")
+    if location:
+        response.headers["Location"] = _rewrite_official_text(location, "text/plain", transport)
+    if "text/html" in response_type.lower():
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def _auth_context() -> Optional[dict[str, Any]]:
@@ -442,6 +526,25 @@ def _log_request(response):
 @app.route("/")
 def index():
     return render_template("index.html")
+
+
+@app.route("/official/<path:path>", methods=["GET", "POST"])
+def official_proxy(path: str):
+    context, error = _require_auth()
+    if error:
+        return error
+    official_path = _official_proxy_path(path)
+    if not official_path:
+        return jsonify({"success": False, "error": "官方页面路径无效"}), 404
+    if request.method == "GET" and official_path == "elective/grablessons":
+        batch_id = request.args.get("batchId", "")
+        if not batch_id or not _find_batch(context, batch_id):
+            return jsonify({"success": False, "error": "批次不存在"}), 400
+    try:
+        return _proxy_official_response(context, official_path)
+    except Exception as exc:
+        logger.warning("official proxy failed path=%s err=%s", official_path, exc)
+        return jsonify({"success": False, "error": f"打开官方页面失败: {exc}"}), 502
 
 
 @app.route("/api/server_time", methods=["GET"])

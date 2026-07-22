@@ -59,6 +59,47 @@ class MainTests(unittest.TestCase):
         result = self.client.post("/api/login_token", json={"useVpn": False})
         self.assertEqual(result.status_code, 400)
 
+    def test_official_page_requires_login(self):
+        result = self.client.get("/official/elective/grablessons?batchId=batch")
+        self.assertEqual(result.status_code, 401)
+
+    def test_official_page_reuses_server_token_without_exposing_it(self):
+        self.login()
+        context = next(iter(main._auth_contexts.values()))
+        context["token"] = "sensitive-token-value"
+        upstream = Mock()
+        upstream.status_code = 200
+        upstream.headers = {"Content-Type": "text/html; charset=utf-8"}
+        upstream.encoding = "utf-8"
+        upstream.content = (
+            b'<html><head></head><script src="https://xsxk.nuist.edu.cn/xsxk/profile/js/config.min.js"></script></html>'
+        )
+        with patch.object(main.XsxkTransport, "request", return_value=upstream) as request_fn:
+            result = self.client.get(
+                "/official/elective/grablessons?batchId=batch",
+                headers={"batchId": "batch"},
+            )
+        self.assertEqual(result.status_code, 200)
+        body = result.get_data(as_text=True)
+        self.assertIn("sessionStorage.setItem('token','local-proxy')", body)
+        self.assertIn('/official/profile/js/config.min.js', body)
+        self.assertNotIn("sensitive-token-value", body)
+
+        kwargs = request_fn.call_args.kwargs
+        self.assertEqual(kwargs["headers"]["Authorization"], "sensitive-token-value")
+        self.assertEqual(kwargs["cookies"]["Authorization"], "sensitive-token-value")
+        self.assertEqual(kwargs["headers"]["batchId"], "batch")
+        self.assertNotIn("Cookie", kwargs["headers"])
+
+    def test_official_page_rejects_unknown_batch_and_path(self):
+        self.login()
+        batch = self.client.get("/official/elective/grablessons?batchId=unknown")
+        path = self.client.get("/official/admin/index.html")
+        login = self.client.post("/official/auth/login")
+        self.assertEqual(batch.status_code, 400)
+        self.assertEqual(path.status_code, 404)
+        self.assertEqual(login.status_code, 404)
+
     def test_token_login_vpn_requires_credentials(self):
         with patch.object(main, "login_with_token") as token_login:
             result = self.client.post(

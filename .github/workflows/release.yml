@@ -120,7 +120,7 @@ jobs:
           retention-days: 14
 
   publish:
-    needs: build
+    needs: [metadata, build]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
     steps:
@@ -133,13 +133,47 @@ jobs:
           merge-multiple: true
 
       - name: Prepare assets
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p dist/release
           find release-assets -type f -print
           find release-assets -type f -exec cp {} dist/release/ \;
+          windows="xsxk-nuist-v${VERSION}-windows-x64.exe"
+          macos="xsxk-nuist-v${VERSION}-macos-arm64"
+          linux="xsxk-nuist-v${VERSION}-linux-x64"
+          chmod +x "dist/release/${linux}" "dist/release/${macos}"
+          (
+            cd dist/release
+            sha256sum "${windows}" "${macos}" "${linux}" > SHA256SUMS.txt
+          )
+          cat > dist/release/release-body.md <<EOF
+          ## 下载
+
+          | 平台 | 架构 | 文件 |
+          | --- | --- | --- |
+          | Windows | x64 | \`${windows}\` |
+          | macOS | Apple Silicon (arm64) | \`${macos}\` |
+          | Linux | x64 | \`${linux}\` |
+
+          ## 运行
+
+          - **Windows**：下载 `.exe` 后直接运行。
+          - **macOS / Linux**：下载后执行 \`chmod +x <文件名>\`，再从终端启动。
+          - 程序默认在本机打开 \`http://127.0.0.1:5000\`，登录信息和 Token 不会写入 Release 文件。
+
+          ## SHA-256
+
+          \`SHA256SUMS.txt\` 已作为附件提供：
+
+          \`\`\`text
+          $(cat dist/release/SHA256SUMS.txt)
+          \`\`\`
+
+          ## 变更记录
+          EOF
           ls -lah dist/release
-          chmod +x dist/release/xsxk-nuist-v*-linux-x64 dist/release/xsxk-nuist-v*-macos-arm64 || true
 
       - name: Resolve tag
         id: meta
@@ -154,12 +188,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: ${{ steps.meta.outputs.tag }}
+          name: xsxk-nuist v${{ needs.metadata.outputs.version }}
+          body_path: dist/release/release-body.md
           generate_release_notes: true
           files: |
-            dist/release/xsxk-nuist-v*-windows-x64.exe
-            dist/release/xsxk-nuist-v*-macos-arm64
-            dist/release/xsxk-nuist-v*-linux-x64
+            dist/release/xsxk-nuist-v${{ needs.metadata.outputs.version }}-windows-x64.exe
+            dist/release/xsxk-nuist-v${{ needs.metadata.outputs.version }}-macos-arm64
+            dist/release/xsxk-nuist-v${{ needs.metadata.outputs.version }}-linux-x64
+            dist/release/SHA256SUMS.txt
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

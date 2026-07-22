@@ -84,6 +84,33 @@ class QueueManagerTests(unittest.TestCase):
         self.assertNotIn("secret_val", public)
         manager.shutdown()
 
+    def test_selection_options_are_private_and_forwarded(self):
+        calls = []
+        manager = self.make_manager(
+            lambda *args: calls.append(args) or {
+                "submitted": True,
+                "retryable": False,
+                "message": "已进入队列",
+            }
+        )
+        job = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="clazz", secret_val="old", course_name="course", teacher="teacher",
+            max_attempts=3, min_interval_ms=50, max_interval_ms=50,
+            selection_options={"chooseVolunteer": "2"},
+        )
+        self.assertNotIn("selection_options", job)
+        internal = manager._jobs[job["id"]]
+        internal["status"] = "submitting"
+
+        manager._submit_job(job["id"])
+
+        self.assertEqual(calls[0][-1], {"chooseVolunteer": "2"})
+        self.assertIsNone(internal["selection_options"])
+        self.assertNotIn("selection_options", manager.list_jobs("student")[0])
+        manager.shutdown()
+
     def test_websocket_success_confirms_matching_submitted_jobs(self):
         manager = self.make_manager(lambda *args: {})
         first = self.add(manager)

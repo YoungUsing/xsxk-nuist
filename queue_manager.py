@@ -203,6 +203,7 @@ class QueueManager:
         max_interval_ms: int,
         first_offset_ms: int = 0,
         interval_mode: str = "random",
+        selection_options: Optional[dict[str, str]] = None,
         transport: Any = None,
         channel: str = "direct",
     ) -> dict[str, Any]:
@@ -236,6 +237,7 @@ class QueueManager:
                 "auth_token": auth_token,
                 "transport": transport,
                 "secret_val": secret_val,
+                "selection_options": dict(selection_options or {}),
                 "batchId": batch_id,
                 "clazzType": clazz_type,
                 "clazzId": clazz_id,
@@ -479,6 +481,7 @@ class QueueManager:
         job["updatedAt"] = int(time.time() * 1000)
         job["auth_token"] = None
         job["secret_val"] = None
+        job["selection_options"] = None
         logger.info(
             "job terminal id=%s xh=%s status=%s course=%s clazz=%s attempts=%s msg=%s",
             job.get("id"),
@@ -620,6 +623,9 @@ class QueueManager:
                 job["clazzId"],
                 job["secret_val"],
             )
+            selection_options = job.get("selection_options") or None
+            if selection_options:
+                args += (selection_options,)
         result = self._with_job_transport(job, self._submitter, *args)
         with self._condition:
             job = self._jobs.get(job_id)
@@ -645,6 +651,7 @@ class QueueManager:
                 job["nextConfirmAt"] = now
                 job["confirmDeadline"] = now + 30_000
                 job["secret_val"] = None
+                job["selection_options"] = None
             elif job.get("cancel_requested"):
                 self._terminal_locked(job, "cancelled", "任务已取消")
             elif result.get("code") == 301:

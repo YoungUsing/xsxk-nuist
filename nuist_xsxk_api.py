@@ -397,6 +397,7 @@ def addClass(
     clazz_type: str,
     clazz_id: str,
     secret_val: str,
+    selection_options: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     headers = _browser_headers()
     headers.update(
@@ -407,6 +408,10 @@ def addClass(
         }
     )
     data = {"clazzType": clazz_type, "clazzId": clazz_id, "secretVal": secret_val}
+    for key in ("chooseVolunteer", "testClazzId", "needBook"):
+        value = (selection_options or {}).get(key)
+        if isinstance(value, str) and value:
+            data[key] = value
     try:
         response = get_transport().post(
             "/elective/clazz/add",

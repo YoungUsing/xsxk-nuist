@@ -109,6 +109,43 @@ class MainTests(unittest.TestCase):
         self.assertIn('axios.defaults.baseURL = "/official"', rewritten)
         self.assertNotIn("xsxk.nuist.edu.cn", rewritten)
 
+    def test_official_page_adds_queue_button_to_supported_select_templates(self):
+        transport = main.XsxkTransport()
+        html = '''<html><head></head><body>
+            <el-button size="mini" type="primary" @click="selectCourse(scope.row)">
+                选择
+            </el-button>
+            <el-button size="mini" type="primary" @click="selectCourse(jxb)">选择</el-button>
+            <el-button @click="deleteCourse(jxb)">退选</el-button>
+        </body></html>'''
+
+        rewritten = main._rewrite_official_text(
+            html,
+            "text/html",
+            transport,
+            queue_channels=["direct", "vpn"],
+        )
+
+        self.assertEqual(rewritten.count("xsxk-local-queue-button"), 2)
+        self.assertIn("__xsxkCanQueue(scope.row, teachingClassType", rewritten)
+        self.assertIn("__xsxkAddQueue(jxb, teachingClassType", rewritten)
+        self.assertIn('var queueChannels = ["direct", "vpn"]', rewritten)
+        self.assertIn("request.open('POST', '/api/queue', true)", rewritten)
+        self.assertIn("ensureQueueBridge(app)", rewritten)
+        self.assertIn("setQueueDialogLabel(context)", rewritten)
+        self.assertIn("chooseVolunteer: value(options.chooseVolunteer)", rewritten)
+        self.assertNotIn("if (value(batch.typeCode) === '01'", rewritten)
+        self.assertEqual(rewritten.count("deleteCourse(jxb)"), 1)
+
+    def test_official_queue_controls_are_not_added_to_other_html(self):
+        transport = main.XsxkTransport()
+        html = '<html><head></head><el-button @click="selectCourse(jxb)">选择</el-button></html>'
+
+        rewritten = main._rewrite_official_text(html, "text/html", transport)
+
+        self.assertNotIn("xsxk-local-queue-button", rewritten)
+        self.assertNotIn("__xsxkAddQueue", rewritten)
+
     def test_official_page_rejects_unknown_batch_and_path(self):
         self.login()
         batch = self.client.get("/official/elective/grablessons?batchId=unknown")
@@ -117,6 +154,25 @@ class MainTests(unittest.TestCase):
         self.assertEqual(batch.status_code, 400)
         self.assertEqual(path.status_code, 404)
         self.assertEqual(login.status_code, 404)
+
+    def test_official_page_proxies_volunteer_options(self):
+        self.login()
+        upstream = Mock()
+        upstream.status_code = 200
+        upstream.headers = {"Content-Type": "application/json;charset=UTF-8"}
+        upstream.encoding = "utf-8"
+        upstream.content = b'{"code":200,"data":[{"grade":"1"}]}'
+        with patch.object(main.XsxkTransport, "request", return_value=upstream) as request_fn:
+            result = self.client.post(
+                "/official/volunteer/list/choose",
+                json={"clazzType": "XGKC", "clazzId": "clazz"},
+                headers={"batchId": "batch"},
+            )
+
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json["data"][0]["grade"], "1")
+        self.assertEqual(request_fn.call_args.args[:2], ("POST", "/volunteer/list/choose"))
+        self.assertEqual(request_fn.call_args.kwargs["headers"]["batchId"], "batch")
 
     def test_token_login_vpn_requires_credentials(self):
         with patch.object(main, "login_with_token") as token_login:
@@ -197,6 +253,53 @@ class MainTests(unittest.TestCase):
         self.assertEqual(tokens, {"shared"})
         channels = [c.kwargs["channel"] for c in fake.add_job.call_args_list]
         self.assertEqual(channels, ["direct", "vpn"])
+
+    def test_queue_loads_categories_for_official_page_batch_on_demand(self):
+        self.login()
+        fake = Mock()
+        fake.add_job.return_value = {"id": "job", "status": "waiting"}
+        with patch.object(main, "getTeachingClassTypes", return_value=CATEGORIES) as getter, \
+             patch.object(main, "queue_manager", fake):
+            result = self.client.post("/api/queue", json={
+                "batchId": "batch", "clazzType": "XGKC", "clazzId": "clazz",
+                "secretVal": "private", "courseName": "course", "teacher": "teacher",
+            })
+
+        self.assertEqual(result.status_code, 201)
+        getter.assert_called_once_with("token", "batch")
+        context = next(iter(main._auth_contexts.values()))
+        self.assertEqual(context["categories"]["batch"], CATEGORIES)
+
+    def test_queue_accepts_and_forwards_selection_options(self):
+        self.login(); self.refresh()
+        fake = Mock()
+        fake.add_job.return_value = {"id": "job", "status": "waiting"}
+        with patch.object(main, "queue_manager", fake):
+            result = self.client.post("/api/queue", json={
+                "batchId": "batch", "clazzType": "XGKC", "clazzId": "clazz",
+                "secretVal": "private", "courseName": "course", "teacher": "teacher",
+                "chooseVolunteer": 3, "testClazzId": "test", "needBook": "1",
+            })
+
+        self.assertEqual(result.status_code, 201)
+        self.assertEqual(fake.add_job.call_args.kwargs["selection_options"], {
+            "chooseVolunteer": "3",
+            "testClazzId": "test",
+            "needBook": "1",
+        })
+
+    def test_queue_rejects_invalid_selection_options(self):
+        self.login(); self.refresh()
+        invalid_book = self.client.post("/api/queue", json={
+            "batchId": "batch", "clazzType": "XGKC", "clazzId": "clazz",
+            "secretVal": "private", "needBook": "yes",
+        })
+        invalid_volunteer = self.client.post("/api/queue", json={
+            "batchId": "batch", "clazzType": "XGKC", "clazzId": "clazz",
+            "secretVal": "private", "chooseVolunteer": {"grade": 1},
+        })
+        self.assertEqual(invalid_book.status_code, 400)
+        self.assertEqual(invalid_volunteer.status_code, 400)
 
     def test_password_login_auto_solves_captcha(self):
 

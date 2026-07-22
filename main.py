@@ -53,8 +53,13 @@ queue_manager = QueueManager()
 _auth_contexts: dict[str, dict[str, Any]] = {}
 _auth_lock = threading.RLock()
 
-_OFFICIAL_PROXY_PREFIXES = ("profile/", "elective/", "web/")
+_OFFICIAL_PROXY_PREFIXES = ("profile/", "elective/", "volunteer/", "web/")
 _OFFICIAL_TEXT_TYPES = ("text/html", "text/css", "javascript")
+_OFFICIAL_SELECT_BUTTON_RE = re.compile(
+    r'(?P<button><el-button\b[^>]*@click="selectCourse\((?P<item>scope\.row|jxb)\)"[^>]*>'
+    r"\s*选择\s*</el-button>)",
+    re.IGNORECASE,
+)
 
 
 def _boolish(value: Any) -> bool:
@@ -101,11 +106,216 @@ def _official_proxy_path(path: str) -> Optional[str]:
     return normalized if normalized.startswith(_OFFICIAL_PROXY_PREFIXES) else None
 
 
+def _inject_official_queue_controls(text: str) -> str:
+    if "xsxk-local-queue-button" in text:
+        return text
+
+    def add_queue_button(match: re.Match[str]) -> str:
+        item = match.group("item")
+        queue_button = (
+            '\n<el-button class="xsxk-local-queue-button" size="mini" type="warning" '
+            'plain round v-if="window.__xsxkCanQueue('
+            f"{item}, teachingClassType, lcParam.currentBatch, sysParam)\" "
+            '@click.stop.prevent="window.__xsxkAddQueue('
+            f"{item}, teachingClassType, lcParam.currentBatch, $event)\">"
+            "加入队列</el-button>"
+        )
+        return match.group("button") + queue_button
+
+    return _OFFICIAL_SELECT_BUTTON_RE.sub(add_queue_button, text)
+
+
+def _official_queue_bootstrap(channels: list[str]) -> str:
+    supported = json.dumps(sorted(SUPPORTED_TEACHING_CLASS_TYPES), ensure_ascii=True)
+    channel_data = json.dumps(channels, ensure_ascii=True)
+    return f"""
+(function() {{
+    var supportedTypes = {supported};
+    var queueChannels = {channel_data};
+    var pending = {{}};
+
+    function value(value) {{
+        return value === undefined || value === null ? '' : String(value);
+    }}
+
+    function notify(type, message) {{
+        var app = window.grablessonsVue;
+        if (app && typeof app.$message === 'function') {{
+            app.$message({{
+                type: type,
+                message: message,
+                duration: window.messageTime || 3000,
+                showClose: true
+            }});
+        }} else if (window.console) {{
+            (type === 'error' ? console.error : console.log)(message);
+        }}
+    }}
+
+    function needsSchoolOptions(course, batch, system) {{
+        return value(batch.typeCode) === '01' || value(course.hasTest) === '1' ||
+            !!(system && value(system.needBook) === '1' && value(batch.canSelectBook) === '1');
+    }}
+
+    function setButtonDisabled(button, disabled) {{
+        if (!button) return;
+        button.disabled = disabled;
+        button.classList[disabled ? 'add' : 'remove']('is-disabled');
+    }}
+
+    function release(context) {{
+        if (!context) return;
+        delete pending[context.clazzId];
+        setButtonDisabled(context.button, false);
+        if (context.confirmLabel) context.confirmLabel.textContent = context.originalConfirmLabel;
+    }}
+
+    function setQueueDialogLabel(context) {{
+        var app = window.grablessonsVue;
+        if (!app || typeof app.$nextTick !== 'function') return;
+        app.$nextTick(function() {{
+            if (app.__xsxkQueueContext !== context) return;
+            var dialogs = document.querySelectorAll('.el-dialog__wrapper');
+            for (var index = dialogs.length - 1; index >= 0; index--) {{
+                if (dialogs[index].offsetWidth === 0) continue;
+                var label = dialogs[index].querySelector('.el-dialog__footer .el-button--primary span');
+                if (!label) continue;
+                context.confirmLabel = label;
+                context.originalConfirmLabel = label.textContent;
+                label.textContent = '加入队列';
+                break;
+            }}
+        }});
+    }}
+
+    function ensureQueueBridge(app) {{
+        if (app.__xsxkQueueBridgeInstalled) return;
+        var originalAddCourse = app.addCourse;
+        app.addCourse = function(options) {{
+            var context = app.__xsxkQueueContext;
+            if (!context) return originalAddCourse.apply(app, arguments);
+            if (context.submitting) {{
+                notify('warning', '该教学班正在加入队列');
+                return;
+            }}
+            sendQueue(context, options || {{}});
+        }};
+        if (typeof app.$watch === 'function') {{
+            app.$watch('dialogParam.canSelectParam.showCanSelected', function(visible) {{
+                var context = app.__xsxkQueueContext;
+                if (!visible && context && !context.submitting) {{
+                    app.__xsxkQueueContext = null;
+                    release(context);
+                }}
+            }});
+        }}
+        app.__xsxkQueueBridgeInstalled = true;
+    }}
+
+    function sendQueue(context, options) {{
+        context.submitting = true;
+        var completed = false;
+        function finish(result, status, networkError) {{
+            if (completed) return;
+            completed = true;
+            var app = window.grablessonsVue;
+            if (status >= 200 && status < 300 && result.success) {{
+                if (app && app.__xsxkQueueContext === context) {{
+                    app.__xsxkQueueContext = null;
+                    app.dialogParam.canSelectParam.showCanSelected = false;
+                }}
+                release(context);
+                var count = (result.jobs || [result.job]).filter(Boolean).length;
+                var suffix = count > 1 ? '（' + count + ' 条链路）' : '';
+                notify('success', '已加入队列：' + value(context.course.KCM || context.course.JXBMC || '未知课程') + suffix);
+                return;
+            }}
+            context.submitting = false;
+            var ownsDialog = !!(app && app.__xsxkQueueContext === context);
+            var dialogVisible = !!(ownsDialog && app.dialogParam.canSelectParam.showCanSelected);
+            if (!dialogVisible) {{
+                if (ownsDialog) app.__xsxkQueueContext = null;
+                release(context);
+            }}
+            notify('error', networkError ? '加入队列失败：网络错误' : (result.error || '加入队列失败'));
+        }}
+
+        var request = new XMLHttpRequest();
+        request.open('POST', '/api/queue', true);
+        request.setRequestHeader('Content-Type', 'application/json');
+        request.onreadystatechange = function() {{
+            if (request.readyState !== 4 || request.status === 0) return;
+            var result = {{}};
+            try {{ result = JSON.parse(request.responseText || '{{}}'); }} catch (error) {{}}
+            finish(result, request.status, false);
+        }};
+        request.onerror = function() {{ finish({{}}, 0, true); }};
+        request.send(JSON.stringify({{
+            batchId: value(context.batch.code),
+            clazzType: value(context.clazzType),
+            clazzId: context.clazzId,
+            secretVal: value(context.course.secretVal),
+            courseName: value(context.course.KCM || context.course.JXBMC || '未知课程'),
+            teacher: value(context.course.SKJS || context.course.SKJSZC || '未知教师'),
+            chooseVolunteer: value(options.chooseVolunteer),
+            testClazzId: value(options.testClazzId),
+            needBook: value(options.needBook),
+            channels: queueChannels
+        }}));
+    }}
+
+    window.__xsxkCanQueue = function(course, clazzType, batch, system) {{
+        if (!course || !batch || supportedTypes.indexOf(value(clazzType)) < 0) return false;
+        if (!value(course.JXBID) || !value(course.secretVal) || value(course.SFYX) === '1') return false;
+        if (['01', '02'].indexOf(value(batch.tacticCode)) < 0) return false;
+        return true;
+    }};
+
+    window.__xsxkAddQueue = function(course, clazzType, batch, event) {{
+        var app = window.grablessonsVue;
+        var system = app && app.sysParam;
+        if (!window.__xsxkCanQueue(course, clazzType, batch, system)) return;
+        var clazzId = value(course.JXBID);
+        if (pending[clazzId]) {{
+            notify('warning', '该教学班正在加入队列');
+            return;
+        }}
+        var context = {{
+            batch: batch,
+            button: event && event.currentTarget,
+            clazzId: clazzId,
+            clazzType: clazzType,
+            course: course,
+            submitting: false
+        }};
+        pending[clazzId] = true;
+        setButtonDisabled(context.button, true);
+        if (needsSchoolOptions(course, batch, system)) {{
+            if (!app || typeof app.selectCourse !== 'function') {{
+                release(context);
+                notify('error', '校方选择配置不可用');
+                return;
+            }}
+            ensureQueueBridge(app);
+            if (app.__xsxkQueueContext) release(app.__xsxkQueueContext);
+            app.__xsxkQueueContext = context;
+            app.selectCourse(course);
+            app.dialogParam.canSelectParam.title = '加入队列';
+            setQueueDialogLabel(context);
+            return;
+        }}
+        sendQueue(context, {{}});
+    }};
+}})();
+"""
+
+
 def _rewrite_official_text(
     text: str,
     content_type: str,
     transport: XsxkTransport,
     session_values: Optional[dict[str, Any]] = None,
+    queue_channels: Optional[list[str]] = None,
 ) -> str:
     roots = {
         "https://xsxk.nuist.edu.cn/xsxk",
@@ -120,6 +330,8 @@ def _rewrite_official_text(
     text = text.replace("/xsxk/", "/official/")
     text = text.replace(r"\/xsxk\/", "/official/")
     if "text/html" in content_type:
+        if queue_channels is not None:
+            text = _inject_official_queue_controls(text)
         marker = "<head>"
         statements = ["sessionStorage.setItem('token','local-proxy')"]
         for key, value in (session_values or {}).items():
@@ -129,6 +341,8 @@ def _rewrite_official_text(
                 f"sessionStorage.setItem({json.dumps(key)},JSON.stringify({serialized}))"
             )
         statements.append("document.cookie='Authorization=local-proxy;path=/official'")
+        if queue_channels is not None:
+            statements.append(_official_queue_bootstrap(queue_channels))
         bootstrap = f"<script>{';'.join(statements)};</script>"
         if marker in text:
             text = text.replace(marker, marker + bootstrap, 1)
@@ -187,6 +401,7 @@ def _proxy_official_response(context: dict[str, Any], official_path: str) -> Res
             response_type.lower(),
             transport,
             session_values,
+            _context_channels(context) if official_path == "elective/grablessons" else None,
         ).encode(encoding)
 
     response = Response(body, status=upstream.status_code, content_type=response_type)
@@ -1008,6 +1223,23 @@ def api_queue():
     secret_val = data.get("secretVal")
     course_name = data.get("courseName", "未知课程")
     teacher = data.get("teacher", "未知教师")
+    selection_options: dict[str, str] = {}
+    for key, max_length in (
+        ("chooseVolunteer", 20),
+        ("testClazzId", 200),
+        ("needBook", 1),
+    ):
+        raw = data.get(key)
+        if raw in (None, ""):
+            continue
+        if not isinstance(raw, (str, int)) or isinstance(raw, bool):
+            return jsonify({"success": False, "error": "附加选课参数无效"}), 400
+        normalized = str(raw)
+        if not normalized or len(normalized) > max_length:
+            return jsonify({"success": False, "error": "附加选课参数无效"}), 400
+        selection_options[key] = normalized
+    if "needBook" in selection_options and selection_options["needBook"] not in {"0", "1"}:
+        return jsonify({"success": False, "error": "教材选择参数无效"}), 400
     max_attempts = _valid_int(data.get("maxAttempts", 10), 1, 10)
     interval_mode_raw = data.get("intervalMode") or data.get("interval_mode") or "random"
     interval_mode = QueueManager._normalize_interval_mode(interval_mode_raw)
@@ -1020,12 +1252,18 @@ def api_queue():
     )
     first_offset = _valid_int(data.get("firstOffsetMs", data.get("first_offset_ms", 0)), -60_000, 60_000)
     batch = _find_batch(context, batch_id) if isinstance(batch_id, str) else None
-    allowed = {
-        item["teachingClassType"]
-        for item in context["categories"].get(batch_id, [])
-    }
     if not batch or not batch.get("beginTime"):
         return jsonify({"success": False, "error": "批次不存在或缺少开始时间"}), 400
+    categories = context["categories"].get(batch_id)
+    if categories is None:
+        try:
+            categories = _call_with_context(
+                context, getTeachingClassTypes, context["token"], batch_id
+            )
+        except Exception as exc:
+            return jsonify({"success": False, "error": f"获取课程类别失败: {exc}"}), 502
+        context["categories"][batch_id] = categories
+    allowed = {item["teachingClassType"] for item in categories}
     if clazz_type not in allowed or clazz_type not in SUPPORTED_TEACHING_CLASS_TYPES:
         return jsonify({"success": False, "error": "课程类别不可用"}), 400
     if not all(isinstance(value, str) and value for value in (clazz_id, secret_val)):
@@ -1073,6 +1311,7 @@ def api_queue():
                 max_interval_ms=max_interval,
                 first_offset_ms=first_offset,
                 interval_mode=interval_mode,
+                selection_options=selection_options,
                 transport=transport,
                 channel=channel,
             )

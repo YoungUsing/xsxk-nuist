@@ -80,6 +80,29 @@ class ApiTests(unittest.TestCase):
         self.assertFalse(result["retryable"])
 
     @patch("nuist_xsxk_api.requests.Session.request")
+    def test_add_class_forwards_selection_options(self, post):
+        post.return_value = response(body={"code": 200, "msg": "已进入队列"})
+
+        result = api.addClass(
+            "token",
+            "batch",
+            "XGKC",
+            "clazz",
+            "secret",
+            {"chooseVolunteer": "3", "testClazzId": "test", "needBook": "1"},
+        )
+
+        self.assertTrue(result["submitted"])
+        self.assertEqual(post.call_args.kwargs["data"], {
+            "clazzType": "XGKC",
+            "clazzId": "clazz",
+            "secretVal": "secret",
+            "chooseVolunteer": "3",
+            "testClazzId": "test",
+            "needBook": "1",
+        })
+
+    @patch("nuist_xsxk_api.requests.Session.request")
     def test_delete_class_uses_expected_endpoint_and_payload(self, post):
         post.return_value = response(body={"code": 200, "msg": "已进入退选队列"})
         result = api.deleteClass("token", "batch", "XGKC", "clazz", "secret")

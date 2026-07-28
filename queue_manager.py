@@ -126,6 +126,8 @@ class QueueManager:
         selected_getter: Callable[..., dict[str, Any]] = getSelectedClasses,
         clock: Optional[ServerClock] = None,
         random_uniform: Callable[[float, float], float] = random.uniform,
+        channel_time_getter: Callable[[], tuple[Optional[int], Optional[int]]] = getSRVTime,
+        wall_time: Callable[[], float] = time.time,
         max_workers: int = 2,
         autostart: bool = True,
     ) -> None:
@@ -134,6 +136,8 @@ class QueueManager:
         self._selected_getter = selected_getter
         self.clock = clock or ServerClock()
         self._random_uniform = random_uniform
+        self._channel_time_getter = channel_time_getter
+        self._wall_time = wall_time
         self._autostart = autostart
         self._condition = threading.Condition(threading.RLock())
         self._jobs: dict[str, dict[str, Any]] = {}
@@ -200,6 +204,95 @@ class QueueManager:
             for candidate in self._jobs.values()
         )
 
+    def _measure_channel_clock(
+        self, job: dict[str, Any], samples: int = 3
+    ) -> tuple[Optional[float], Optional[int]]:
+        count = max(1, int(samples))
+        best: Optional[tuple[float, int]] = None
+        for index in range(count):
+            started = self._wall_time() * 1000
+            try:
+                server_time, _online_count = self._with_job_transport(
+                    job, self._channel_time_getter
+                )
+            except Exception:
+                server_time = None
+            finished = self._wall_time() * 1000
+            if isinstance(server_time, (int, float)) and not isinstance(server_time, bool):
+                uncertainty = int(max(0.0, finished - started) / 2)
+                offset = float(server_time) - ((started + finished) / 2)
+                if best is None or uncertainty < best[1]:
+                    best = (offset, uncertainty)
+            if index + 1 < count:
+                time.sleep(0.02)
+        return best if best is not None else (None, None)
+
+    def _select_submission_channel_locked(self, job: dict[str, Any]) -> bool:
+        group_id = job.get("linkGroupId")
+        if not group_id:
+            return True
+        siblings = [
+            candidate
+            for candidate in self._jobs.values()
+            if candidate["owner"] == job["owner"]
+            and candidate.get("linkGroupId") == group_id
+        ]
+        if not siblings or not all(candidate.get("linkGroupReady") for candidate in siblings):
+            return False
+        active = [candidate for candidate in siblings if candidate["status"] in ACTIVE_STATES]
+        if len(active) <= 1:
+            if active:
+                active[0]["linkSelected"] = True
+            return bool(active and active[0]["id"] == job["id"])
+        if any(
+            candidate["status"] == "preparing" or not candidate.get("prepared")
+            for candidate in active
+        ):
+            return False
+
+        def score(candidate: dict[str, Any]) -> tuple[bool, float, int, int]:
+            offset = candidate.get("linkClockOffsetMs")
+            uncertainty = candidate.get("linkClockUncertaintyMs")
+            return (
+                offset is None,
+                float(offset) if offset is not None else float("inf"),
+                int(uncertainty) if uncertainty is not None else 2**31,
+                int(candidate.get("createdAt") or 0),
+            )
+
+        winner = min(active, key=score)
+        valid_offsets = sorted(
+            float(candidate["linkClockOffsetMs"])
+            for candidate in active
+            if candidate.get("linkClockOffsetMs") is not None
+        )
+        lead_ms = int(valid_offsets[1] - valid_offsets[0]) if len(valid_offsets) > 1 else None
+        winner["linkSelected"] = True
+        winner["linkLeadMs"] = lead_ms
+        winner_label = "WebVPN" if winner.get("channel") == "vpn" else "直连"
+        for candidate in active:
+            if candidate["id"] == winner["id"]:
+                continue
+            candidate["linkSelected"] = False
+            self._terminal_locked(
+                candidate,
+                "cancelled",
+                f"双链校时选择{winner_label}发包",
+            )
+        logger.info(
+            "link selected group=%s xh=%s clazz=%s channel=%s lead_ms=%s offsets=%s",
+            group_id,
+            job.get("owner"),
+            job.get("clazzId"),
+            winner.get("channel"),
+            lead_ms,
+            {
+                candidate.get("channel"): candidate.get("linkClockOffsetMs")
+                for candidate in siblings
+            },
+        )
+        return winner["id"] == job["id"]
+
     def add_job(
         self,
         *,
@@ -219,6 +312,7 @@ class QueueManager:
         interval_mode: str = "random",
         selection_options: Optional[dict[str, str]] = None,
         alternative_to_job_id: Optional[str] = None,
+        link_group_id: Optional[str] = None,
         transport: Any = None,
         channel: str = "direct",
     ) -> dict[str, Any]:
@@ -310,6 +404,12 @@ class QueueManager:
                 "channel": channel_name,
                 "alternativeGroupId": alternative_group_id,
                 "alternativePriority": alternative_priority,
+                "linkGroupId": str(link_group_id) if link_group_id else None,
+                "linkGroupReady": not bool(link_group_id),
+                "linkClockOffsetMs": None,
+                "linkClockUncertaintyMs": None,
+                "linkSelected": None,
+                "linkLeadMs": None,
                 "startTime": start_time,
                 "firstOffsetMs": offset,
                 "intervalMode": mode,
@@ -374,6 +474,10 @@ class QueueManager:
             "channel",
             "alternativeGroupId",
             "alternativePriority",
+            "linkClockOffsetMs",
+            "linkClockUncertaintyMs",
+            "linkSelected",
+            "linkLeadMs",
             "startTime",
             "status",
             "attempts",
@@ -396,6 +500,13 @@ class QueueManager:
         with self._condition:
             jobs = [self._public_job(job) for job in self._jobs.values() if job["owner"] == owner]
         return sorted(jobs, key=lambda item: item["createdAt"])
+
+    def finalize_link_group(self, owner: str, group_id: str) -> None:
+        with self._condition:
+            for job in self._jobs.values():
+                if job["owner"] == owner and job.get("linkGroupId") == group_id:
+                    job["linkGroupReady"] = True
+            self._condition.notify_all()
 
     def update_job_config(
         self,
@@ -721,12 +832,14 @@ class QueueManager:
                         if (
                             server_now >= job["nextAttemptAt"]
                             and not self._alternative_waiting_for_predecessor_locked(job)
+                            and self._select_submission_channel_locked(job)
                         ):
                             self._dispatch(job, "submitting", self._submit_job)
                     elif (
                         status == "retry_wait"
                         and server_now >= job["nextAttemptAt"]
                         and not self._alternative_waiting_for_predecessor_locked(job)
+                        and self._select_submission_channel_locked(job)
                     ):
                         self._dispatch(job, "submitting", self._submit_job)
                     elif status == "submitted" and server_now >= (job["nextConfirmAt"] or 0):
@@ -745,6 +858,9 @@ class QueueManager:
                 job["clazzId"],
             )
         result = self._with_job_transport(job, self._course_getter, args[0], args[1], args[2], 1, 20, args[3])
+        link_offset, link_uncertainty = (
+            self._measure_channel_clock(job) if job.get("linkGroupId") else (None, None)
+        )
         match = findClassById(result, args[3]) if result else None
         with self._condition:
             job = self._jobs.get(job_id)
@@ -756,6 +872,12 @@ class QueueManager:
             else:
                 job["warning"] = "未能刷新教学班参数，使用预定时参数"
             job["prepared"] = True
+            job["linkClockOffsetMs"] = link_offset
+            job["linkClockUncertaintyMs"] = link_uncertainty
+            if job.get("linkGroupId") and link_offset is None:
+                job["warning"] = (
+                    f"{job['warning']}；链路校时失败" if job.get("warning") else "链路校时失败"
+                )
             job["status"] = "waiting"
             job["message"] = "等待提交"
             first_at = job["startTime"] + int(job.get("firstOffsetMs") or 0)

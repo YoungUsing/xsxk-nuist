@@ -156,6 +156,7 @@ class MainTests(unittest.TestCase):
         self.assertIn("if (courseStarted())", page)
         self.assertIn("createQueueJob(jobData);", page)
         self.assertIn("openQueueAddDialog(jobData);", page)
+        self.assertIn("channels: state.channels", page)
 
     def test_official_page_rejects_unknown_batch_and_path(self):
         self.login()
@@ -264,6 +265,11 @@ class MainTests(unittest.TestCase):
         self.assertEqual(tokens, {"shared"})
         channels = [c.kwargs["channel"] for c in fake.add_job.call_args_list]
         self.assertEqual(channels, ["direct", "vpn"])
+        link_groups = {c.kwargs["link_group_id"] for c in fake.add_job.call_args_list}
+        self.assertEqual(len(link_groups), 1)
+        link_group = link_groups.pop()
+        self.assertTrue(link_group)
+        fake.finalize_link_group.assert_called_once_with("0001", link_group)
 
     def test_queue_loads_categories_for_official_page_batch_on_demand(self):
         self.login()

@@ -1419,6 +1419,7 @@ def api_queue():
 
     jobs = []
     errors = []
+    link_group_id = secrets.token_hex(16) if len(selected) > 1 else None
     for channel in selected:
         transport = transports_map.get(channel) or context.get("transport")
         try:
@@ -1435,12 +1436,15 @@ def api_queue():
                 **retry_config,
                 selection_options=selection_options,
                 alternative_to_job_id=alternative_to_job_id or None,
+                link_group_id=link_group_id,
                 transport=transport,
                 channel=channel,
             )
             jobs.append(job)
         except ValueError as exc:
             errors.append(f"{_channel_label(channel)}: {exc}")
+    if link_group_id:
+        queue_manager.finalize_link_group(owner, link_group_id)
     if not jobs:
         logger.warning(
             "queue create rejected xh=%s clazz=%s err=%s", owner, clazz_id, errors

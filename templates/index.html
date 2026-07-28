@@ -1081,7 +1081,8 @@
                     ...jobData,
                     batchId: document.getElementById('batchSelect').value,
                     ...retryConfiguration(),
-                    alternativeToJobId
+                    alternativeToJobId,
+                    channels: state.channels
                 };
                 const { data } = await apiFetch('/api/queue', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
@@ -1120,10 +1121,13 @@
                 const removable = ['waiting', 'preparing', 'retry_wait', 'submitting'].includes(job.status);
                 const editable = editableQueueStates.has(job.status);
                 const alternativeLabel = alternativeGroupLabel(job);
+                const linkClock = Number.isFinite(job.linkClockOffsetMs)
+                    ? ` · 链路校时 ${job.linkClockOffsetMs >= 0 ? '+' : ''}${Math.round(job.linkClockOffsetMs)}ms${job.linkSelected ? ' · 已选发包' : ''}`
+                    : '';
                 return `<div class="queue-item d-flex flex-wrap justify-content-between align-items-center gap-3">
                     <div class="flex-grow-1"><strong>${escapeHtml(job.courseName)}</strong> · ${escapeHtml(job.teacher)}
                         <span class="badge ${badgeClass}">${escapeHtml(label)}</span>
-                        <div class="queue-meta">${escapeHtml(job.clazzId)} · ${new Date(job.startTime).toLocaleString()} · ${job.attempts}/${job.maxAttempts} 次 · ${job.intervalMode === 'fixed' ? `等间隔 ${job.minIntervalMs}ms` : `随机 ${job.minIntervalMs}-${job.maxIntervalMs}ms`}${job.firstOffsetMs ? ` · 偏移 ${job.firstOffsetMs}ms` : ''} · ${escapeHtml(channelLabel(job.channel || 'direct'))}</div>
+                        <div class="queue-meta">${escapeHtml(job.clazzId)} · ${new Date(job.startTime).toLocaleString()} · ${job.attempts}/${job.maxAttempts} 次 · ${job.intervalMode === 'fixed' ? `等间隔 ${job.minIntervalMs}ms` : `随机 ${job.minIntervalMs}-${job.maxIntervalMs}ms`}${job.firstOffsetMs ? ` · 偏移 ${job.firstOffsetMs}ms` : ''} · ${escapeHtml(channelLabel(job.channel || 'direct'))}${linkClock}</div>
                         <div class="queue-meta">${escapeHtml(job.message || '')}${job.warning ? ` · ${escapeHtml(job.warning)}` : ''}${alternativeLabel ? ` · 备选组：${escapeHtml(alternativeLabel)}` : ''}</div>
                     </div>
                     <div class="queue-item-actions d-flex gap-2">

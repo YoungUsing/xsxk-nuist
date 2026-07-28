@@ -165,6 +165,141 @@ class QueueManagerTests(unittest.TestCase):
         self.assertEqual(second["channel"], "vpn")
         manager.shutdown()
 
+    def test_dual_link_selects_earlier_calculated_server_time(self):
+        manager = self.make_manager(lambda *args: {})
+        direct = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="clazz", secret_val="old", course_name="course", teacher="teacher",
+            max_attempts=3, min_interval_ms=50, max_interval_ms=50,
+            channel="direct", link_group_id="links",
+        )
+        vpn = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="clazz", secret_val="old", course_name="course", teacher="teacher",
+            max_attempts=3, min_interval_ms=50, max_interval_ms=50,
+            channel="vpn", link_group_id="links",
+        )
+        manager.finalize_link_group("student", "links")
+        direct_job = manager._jobs[direct["id"]]
+        vpn_job = manager._jobs[vpn["id"]]
+        for job in (direct_job, vpn_job):
+            job["prepared"] = True
+        direct_job["linkClockOffsetMs"] = 25.0
+        direct_job["linkClockUncertaintyMs"] = 2
+        vpn_job["linkClockOffsetMs"] = -10.0
+        vpn_job["linkClockUncertaintyMs"] = 4
+
+        self.assertFalse(manager._select_submission_channel_locked(direct_job))
+        self.assertEqual(direct_job["status"], "cancelled")
+        self.assertEqual(direct_job["linkSelected"], False)
+        self.assertEqual(vpn_job["status"], "waiting")
+        self.assertEqual(vpn_job["linkSelected"], True)
+        self.assertEqual(vpn_job["linkLeadMs"], 35)
+        self.assertIn("WebVPN", direct_job["message"])
+        manager.shutdown()
+
+    def test_dual_link_prefers_successful_clock_probe(self):
+        manager = self.make_manager(lambda *args: {})
+        direct = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="clazz", secret_val="old", course_name="course", teacher="teacher",
+            max_attempts=3, min_interval_ms=50, max_interval_ms=50,
+            channel="direct", link_group_id="links",
+        )
+        vpn = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="clazz", secret_val="old", course_name="course", teacher="teacher",
+            max_attempts=3, min_interval_ms=50, max_interval_ms=50,
+            channel="vpn", link_group_id="links",
+        )
+        direct_job = manager._jobs[direct["id"]]
+        vpn_job = manager._jobs[vpn["id"]]
+        for job in (direct_job, vpn_job):
+            job["prepared"] = True
+        direct_job["linkClockOffsetMs"] = 5.0
+        vpn_job["linkClockOffsetMs"] = None
+
+        self.assertFalse(manager._select_submission_channel_locked(direct_job))
+        manager.finalize_link_group("student", "links")
+        self.assertTrue(manager._select_submission_channel_locked(direct_job))
+        self.assertEqual(vpn_job["status"], "cancelled")
+        self.assertIn("直连", vpn_job["message"])
+        manager.shutdown()
+
+    def test_channel_clock_uses_rtt_midpoint(self):
+        walls = iter([1.0, 1.02])
+        manager = QueueManager(
+            clock=FakeClock(),
+            channel_time_getter=lambda: (1500, None),
+            wall_time=lambda: next(walls),
+            autostart=False,
+        )
+        job = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="clazz", secret_val="old", course_name="course", teacher="teacher",
+            max_attempts=3, min_interval_ms=50, max_interval_ms=50,
+        )
+
+        offset, uncertainty = manager._measure_channel_clock(
+            manager._jobs[job["id"]], samples=1
+        )
+
+        self.assertEqual(offset, 490.0)
+        self.assertEqual(uncertainty, 10)
+        manager.shutdown()
+
+    def test_background_worker_sends_only_selected_dual_link(self):
+        calls = []
+        manager = QueueManager(
+            submitter=lambda *args: calls.append(args) or {
+                "submitted": False,
+                "retryable": False,
+                "message": "失败",
+            },
+            clock=FakeClock(),
+            autostart=False,
+        )
+        direct = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2020-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="clazz", secret_val="old", course_name="course", teacher="teacher",
+            max_attempts=1, min_interval_ms=10, max_interval_ms=10,
+            channel="direct", link_group_id="links",
+        )
+        vpn = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2020-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="clazz", secret_val="old", course_name="course", teacher="teacher",
+            max_attempts=1, min_interval_ms=10, max_interval_ms=10,
+            channel="vpn", link_group_id="links",
+        )
+        direct_job = manager._jobs[direct["id"]]
+        vpn_job = manager._jobs[vpn["id"]]
+        for job in (direct_job, vpn_job):
+            job["prepared"] = True
+        direct_job["linkClockOffsetMs"] = 10.0
+        vpn_job["linkClockOffsetMs"] = -5.0
+        manager.finalize_link_group("student", "links")
+
+        manager._ensure_started()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if vpn_job["status"] == "failed":
+                break
+            time.sleep(0.02)
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(direct_job["status"], "cancelled")
+        self.assertEqual(direct_job["attempts"], 0)
+        self.assertEqual(vpn_job["status"], "failed")
+        self.assertEqual(vpn_job["attempts"], 1)
+        manager.shutdown()
+
     def test_duplicate_and_cancel(self):
 
         manager = self.make_manager(lambda *args: {})

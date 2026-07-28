@@ -806,7 +806,7 @@
             document.querySelectorAll('.queue-course-btn').forEach(button => {
                 button.addEventListener('click', event => {
                     event.stopPropagation();
-                    openQueueAddDialog(JSON.parse(decodeURIComponent(button.dataset.job)));
+                    handleQueueCourse(JSON.parse(decodeURIComponent(button.dataset.job)));
                 });
             });
             document.querySelectorAll('.withdraw-course-btn').forEach(button => {
@@ -819,6 +819,14 @@
                     withdrawModal.show();
                 });
             });
+        }
+
+        function handleQueueCourse(jobData) {
+            if (courseStarted()) {
+                createQueueJob(jobData);
+                return;
+            }
+            openQueueAddDialog(jobData);
         }
 
         async function confirmWithdrawal() {

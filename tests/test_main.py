@@ -149,6 +149,14 @@ class MainTests(unittest.TestCase):
         self.assertNotIn("xsxk-local-queue-button", rewritten)
         self.assertNotIn("__xsxkAddQueue", rewritten)
 
+    def test_started_course_skips_alternative_dialog(self):
+        page = self.client.get("/").get_data(as_text=True)
+
+        self.assertIn("handleQueueCourse(JSON.parse", page)
+        self.assertIn("if (courseStarted())", page)
+        self.assertIn("createQueueJob(jobData);", page)
+        self.assertIn("openQueueAddDialog(jobData);", page)
+
     def test_official_page_rejects_unknown_batch_and_path(self):
         self.login()
         batch = self.client.get("/official/elective/grablessons?batchId=unknown")

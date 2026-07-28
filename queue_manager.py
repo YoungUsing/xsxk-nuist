@@ -35,6 +35,7 @@ TERMINAL_STATES = {
     "cancelled",
 }
 CANCELABLE_STATES = {"waiting", "preparing", "retry_wait"}
+ALTERNATIVE_FAILURE_STATES = {"failed", "cancelled"}
 
 logger = logging.getLogger("xsxk.queue")
 
@@ -186,6 +187,19 @@ class QueueManager:
             return low
         return int(self._random_uniform(low, high))
 
+    def _alternative_waiting_for_predecessor_locked(self, job: dict[str, Any]) -> bool:
+        group_id = job.get("alternativeGroupId")
+        priority = int(job.get("alternativePriority") or 0)
+        if not group_id or priority <= 0:
+            return False
+        return any(
+            candidate["owner"] == job["owner"]
+            and candidate.get("alternativeGroupId") == group_id
+            and int(candidate.get("alternativePriority") or 0) < priority
+            and candidate["status"] not in ALTERNATIVE_FAILURE_STATES
+            for candidate in self._jobs.values()
+        )
+
     def add_job(
         self,
         *,
@@ -204,6 +218,7 @@ class QueueManager:
         first_offset_ms: int = 0,
         interval_mode: str = "random",
         selection_options: Optional[dict[str, str]] = None,
+        alternative_to_job_id: Optional[str] = None,
         transport: Any = None,
         channel: str = "direct",
     ) -> dict[str, Any]:
@@ -228,6 +243,55 @@ class QueueManager:
             if duplicate:
                 raise ValueError("该教学班已有活跃任务")
 
+            alternative_group_id: Optional[str] = None
+            alternative_priority: Optional[int] = None
+            if alternative_to_job_id:
+                alternative = self._jobs.get(str(alternative_to_job_id))
+                if (
+                    not alternative
+                    or alternative["owner"] != owner
+                    or alternative["status"] not in ACTIVE_STATES
+                ):
+                    raise ValueError("备选目标不存在或已结束")
+                if alternative["batchId"] != batch_id:
+                    raise ValueError("备选任务必须属于同一批次")
+                if alternative["clazzId"] == clazz_id:
+                    raise ValueError("不能将同一教学班添加为备选")
+                alternative_group_id = alternative.get("alternativeGroupId") or uuid.uuid4().hex
+                for related in self._jobs.values():
+                    if (
+                        related["owner"] == owner
+                        and related["batchId"] == alternative["batchId"]
+                        and related["clazzType"] == alternative["clazzType"]
+                        and related["clazzId"] == alternative["clazzId"]
+                        and related["status"] in ACTIVE_STATES
+                    ):
+                        related["alternativeGroupId"] = alternative_group_id
+                        related["alternativePriority"] = int(
+                            alternative.get("alternativePriority") or 0
+                        )
+                same_choice = next(
+                    (
+                        related
+                        for related in self._jobs.values()
+                        if related["owner"] == owner
+                        and related["batchId"] == batch_id
+                        and related["clazzId"] == clazz_id
+                        and related.get("alternativeGroupId") == alternative_group_id
+                    ),
+                    None,
+                )
+                if same_choice:
+                    alternative_priority = int(same_choice.get("alternativePriority") or 0)
+                else:
+                    group_priorities = [
+                        int(related.get("alternativePriority") or 0)
+                        for related in self._jobs.values()
+                        if related["owner"] == owner
+                        and related.get("alternativeGroupId") == alternative_group_id
+                    ]
+                    alternative_priority = max(group_priorities, default=0) + 1
+
             now = int(time.time() * 1000)
             job_id = uuid.uuid4().hex
             first_attempt_at = start_time + offset
@@ -244,6 +308,8 @@ class QueueManager:
                 "courseName": course_name,
                 "teacher": teacher,
                 "channel": channel_name,
+                "alternativeGroupId": alternative_group_id,
+                "alternativePriority": alternative_priority,
                 "startTime": start_time,
                 "firstOffsetMs": offset,
                 "intervalMode": mode,
@@ -253,12 +319,20 @@ class QueueManager:
                 "minIntervalMs": min_interval_ms,
                 "maxIntervalMs": max_interval_ms if mode == "random" else min_interval_ms,
                 "message": (
-                    "等待批次开始"
-                    if offset == 0
+                    (
+                        "等待主选失败"
+                        if alternative_priority == 1
+                        else f"等待第 {alternative_priority - 1} 备选失败"
+                    )
+                    if alternative_priority
                     else (
-                        f"等待批次开始前 {-offset} ms 首包"
-                        if offset < 0
-                        else f"等待批次开始后 {offset} ms"
+                        "等待批次开始"
+                        if offset == 0
+                        else (
+                            f"等待批次开始前 {-offset} ms 首包"
+                            if offset < 0
+                            else f"等待批次开始后 {offset} ms"
+                        )
                     )
                 ),
                 "warning": None,
@@ -298,6 +372,8 @@ class QueueManager:
             "courseName",
             "teacher",
             "channel",
+            "alternativeGroupId",
+            "alternativePriority",
             "startTime",
             "status",
             "attempts",
@@ -395,11 +471,7 @@ class QueueManager:
                     continue
                 job["confirmedAt"] = now
                 job["confirmationSource"] = "websocket"
-                self._terminal_locked(
-                    job,
-                    "selected",
-                    message or "WebSocket 已确认选中",
-                )
+                self._selected_locked(job, message or "WebSocket 已确认选中")
                 confirmed.append(self._public_job(job))
             if confirmed:
                 self._condition.notify_all()
@@ -544,6 +616,26 @@ class QueueManager:
             message,
         )
 
+    def _selected_locked(self, job: dict[str, Any], message: str) -> None:
+        self._terminal_locked(job, "selected", message)
+        group_id = job.get("alternativeGroupId")
+        if not group_id:
+            return
+        for alternative in self._jobs.values():
+            if (
+                alternative["id"] == job["id"]
+                or alternative["owner"] != job["owner"]
+                or alternative.get("alternativeGroupId") != group_id
+                or alternative["clazzId"] == job["clazzId"]
+                or alternative["status"] not in ACTIVE_STATES
+            ):
+                continue
+            self._terminal_locked(
+                alternative,
+                "cancelled",
+                f"同组备选“{job['courseName']}”已选中",
+            )
+
     def _dispatch(self, job: dict[str, Any], status: str, callback: Callable[[str], None]) -> None:
         job_id = job["id"]
         self._running.add(job_id)
@@ -620,12 +712,22 @@ class QueueManager:
                     if status == "waiting" and not job["prepared"]:
                         first_at = int(job.get("nextAttemptAt") or job["startTime"])
                         prepare_at = min(job["startTime"], first_at) - 2000
-                        if server_now >= prepare_at:
+                        if (
+                            server_now >= prepare_at
+                            and not self._alternative_waiting_for_predecessor_locked(job)
+                        ):
                             self._dispatch(job, "preparing", self._prepare_job)
                     elif status == "waiting" and job["prepared"]:
-                        if server_now >= job["nextAttemptAt"]:
+                        if (
+                            server_now >= job["nextAttemptAt"]
+                            and not self._alternative_waiting_for_predecessor_locked(job)
+                        ):
                             self._dispatch(job, "submitting", self._submit_job)
-                    elif status == "retry_wait" and server_now >= job["nextAttemptAt"]:
+                    elif (
+                        status == "retry_wait"
+                        and server_now >= job["nextAttemptAt"]
+                        and not self._alternative_waiting_for_predecessor_locked(job)
+                    ):
                         self._dispatch(job, "submitting", self._submit_job)
                     elif status == "submitted" and server_now >= (job["nextConfirmAt"] or 0):
                         self._dispatch(job, "submitted", self._confirm_job)
@@ -738,7 +840,7 @@ class QueueManager:
                     job.get("owner"),
                     clazz_id,
                 )
-                self._terminal_locked(job, "selected", "已确认选中")
+                self._selected_locked(job, "已确认选中")
                 return
             server_now = self.clock.now_ms() or int(time.time() * 1000)
             if result.get("auth_expired"):

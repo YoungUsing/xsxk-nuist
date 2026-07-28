@@ -133,6 +133,9 @@ class MainTests(unittest.TestCase):
         self.assertIn("request.open('POST', '/api/queue', true)", rewritten)
         self.assertIn("ensureQueueBridge(app)", rewritten)
         self.assertIn("setQueueDialogLabel(context)", rewritten)
+        self.assertIn("chooseQueueMode(context", rewritten)
+        self.assertIn("request.open('GET', '/api/queue', true)", rewritten)
+        self.assertIn("alternativeToJobId: value(context.alternativeToJobId)", rewritten)
         self.assertIn("chooseVolunteer: value(options.chooseVolunteer)", rewritten)
         self.assertNotIn("if (value(batch.typeCode) === '01'", rewritten)
         self.assertEqual(rewritten.count("deleteCourse(jxb)"), 1)
@@ -287,6 +290,32 @@ class MainTests(unittest.TestCase):
             "testClazzId": "test",
             "needBook": "1",
         })
+
+    def test_queue_accepts_and_forwards_alternative_target(self):
+        self.login(); self.refresh()
+        fake = Mock()
+        fake.add_job.return_value = {"id": "job", "status": "waiting"}
+        with patch.object(main, "queue_manager", fake):
+            result = self.client.post("/api/queue", json={
+                "batchId": "batch", "clazzType": "XGKC", "clazzId": "clazz",
+                "secretVal": "private", "courseName": "course", "teacher": "teacher",
+                "alternativeToJobId": "existing-job",
+            })
+
+        self.assertEqual(result.status_code, 201)
+        self.assertEqual(
+            fake.add_job.call_args.kwargs["alternative_to_job_id"],
+            "existing-job",
+        )
+
+    def test_queue_rejects_invalid_alternative_target(self):
+        self.login(); self.refresh()
+        result = self.client.post("/api/queue", json={
+            "batchId": "batch", "clazzType": "XGKC", "clazzId": "clazz",
+            "secretVal": "private", "alternativeToJobId": {"id": "job"},
+        })
+        self.assertEqual(result.status_code, 400)
+        self.assertIn("备选任务参数无效", result.json["error"])
 
     def test_queue_rejects_invalid_selection_options(self):
         self.login(); self.refresh()

@@ -311,6 +311,28 @@
         </div>
     </div>
 
+    <div class="modal fade" id="queueAddModal" tabindex="-1" aria-labelledby="queueAddModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <form class="modal-content" id="queueAddForm">
+                <div class="modal-header">
+                    <div>
+                        <h2 class="modal-title fs-5" id="queueAddModalLabel">添加到队列</h2>
+                        <div class="small text-muted" id="queueAddCourseName"></div>
+                    </div>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+                </div>
+                <div class="modal-body">
+                    <label class="form-label" for="queueAlternativeSelect">添加方式</label>
+                    <select class="form-select" id="queueAlternativeSelect"></select>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">取消</button>
+                    <button type="submit" class="btn btn-primary" id="confirmQueueAddBtn">添加</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <div class="modal fade" id="queueEditModal" tabindex="-1" aria-labelledby="queueEditModalLabel" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
             <form class="modal-content" id="queueEditForm">
@@ -380,6 +402,7 @@
             queuePoll: null,
             timeTimer: null,
             pendingWithdrawal: null,
+            pendingQueueJob: null,
             pendingQueueEdit: null
         };
 
@@ -388,6 +411,7 @@
         const logoutModal = new bootstrap.Modal(document.getElementById('logoutModal'));
         const withdrawModal = new bootstrap.Modal(document.getElementById('withdrawModal'));
         const switchVpnModal = new bootstrap.Modal(document.getElementById('switchVpnModal'));
+        const queueAddModal = new bootstrap.Modal(document.getElementById('queueAddModal'));
         const queueEditModal = new bootstrap.Modal(document.getElementById('queueEditModal'));
         const activeQueueStates = new Set(['waiting', 'preparing', 'submitting', 'retry_wait', 'submitted']);
         const editableQueueStates = new Set(['waiting', 'preparing', 'retry_wait']);
@@ -782,7 +806,7 @@
             document.querySelectorAll('.queue-course-btn').forEach(button => {
                 button.addEventListener('click', event => {
                     event.stopPropagation();
-                    createQueueJob(JSON.parse(decodeURIComponent(button.dataset.job)));
+                    openQueueAddDialog(JSON.parse(decodeURIComponent(button.dataset.job)));
                 });
             });
             document.querySelectorAll('.withdraw-course-btn').forEach(button => {
@@ -984,10 +1008,73 @@
             document.getElementById('editMaxIntervalField').hidden = fixed;
         }
 
-        async function createQueueJob(jobData) {
+        function activeAlternativeChoices(jobData) {
+            const batchId = document.getElementById('batchSelect').value;
+            const jobs = state.queueJobs.filter(job =>
+                activeQueueStates.has(job.status) && job.batchId === batchId && job.clazzId !== jobData.clazzId
+            );
+            const seen = new Set();
+            const choices = [];
+            for (const job of jobs) {
+                const key = job.alternativeGroupId || `${job.batchId}:${job.clazzId}`;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                const members = state.queueJobs.filter(candidate =>
+                    (candidate.alternativeGroupId || `${candidate.batchId}:${candidate.clazzId}`) === key
+                );
+                const logicalMembers = [...new Map(members.map(member => [member.clazzId, member])).values()]
+                    .sort((left, right) => (left.alternativePriority || 0) - (right.alternativePriority || 0));
+                const labels = logicalMembers.map(member => {
+                    const course = `${member.courseName} · ${member.teacher}`;
+                    if (!member.alternativeGroupId) return course;
+                    return member.alternativePriority
+                        ? `第 ${member.alternativePriority} 备选：${course}`
+                        : `主选：${course}`;
+                });
+                choices.push({ id: job.id, label: labels.join(' → ') });
+            }
+            return choices;
+        }
+
+        function openQueueAddDialog(jobData) {
+            state.pendingQueueJob = jobData;
+            document.getElementById('queueAddCourseName').textContent = `${jobData.courseName} · ${jobData.teacher}`;
+            const select = document.getElementById('queueAlternativeSelect');
+            select.innerHTML = '<option value="">直接添加（独立任务）</option>' + activeAlternativeChoices(jobData)
+                .map(choice => `<option value="${escapeHtml(choice.id)}">添加为“${escapeHtml(choice.label)}”的下一备选</option>`)
+                .join('');
+            queueAddModal.show();
+        }
+
+        async function confirmQueueAdd(event) {
+            event.preventDefault();
+            const jobData = state.pendingQueueJob;
+            if (!jobData) return;
+            const button = document.getElementById('confirmQueueAddBtn');
+            button.disabled = true;
+            try {
+                const added = await createQueueJob(
+                    jobData,
+                    document.getElementById('queueAlternativeSelect').value || null
+                );
+                if (added) {
+                    queueAddModal.hide();
+                    state.pendingQueueJob = null;
+                }
+            } finally {
+                button.disabled = false;
+            }
+        }
+
+        async function createQueueJob(jobData, alternativeToJobId = null) {
             try {
                 if (!jobData.secretVal) throw new Error('教学班缺少 secretVal');
-                const payload = { ...jobData, batchId: document.getElementById('batchSelect').value, ...retryConfiguration() };
+                const payload = {
+                    ...jobData,
+                    batchId: document.getElementById('batchSelect').value,
+                    ...retryConfiguration(),
+                    alternativeToJobId
+                };
                 const { data } = await apiFetch('/api/queue', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
                 });
@@ -995,7 +1082,23 @@
                 const n = (data.jobs || [data.job]).filter(Boolean).length;
                 showToast(`已加入队列：${jobData.courseName} - ${jobData.teacher}${n > 1 ? `（${n} 条链路）` : ''}`);
                 await loadQueue();
-            } catch (error) { showToast(error.message || '任务创建失败', true); }
+                return true;
+            } catch (error) {
+                showToast(error.message || '任务创建失败', true);
+                return false;
+            }
+        }
+
+        function alternativeGroupLabel(job) {
+            if (!job.alternativeGroupId) return '';
+            const members = [...new Map(state.queueJobs
+                .filter(candidate => candidate.alternativeGroupId === job.alternativeGroupId)
+                .map(candidate => [candidate.clazzId, candidate])).values()]
+                .sort((left, right) => (left.alternativePriority || 0) - (right.alternativePriority || 0));
+            return members.map(member => member.alternativePriority
+                ? `第 ${member.alternativePriority} 备选：${member.courseName}`
+                : `主选：${member.courseName}`
+            ).join(' → ');
         }
 
         function renderQueue() {
@@ -1008,11 +1111,12 @@
                 const [label, badgeClass] = queueStatus[job.status] || [job.status, 'text-bg-secondary'];
                 const removable = ['waiting', 'preparing', 'retry_wait', 'submitting'].includes(job.status);
                 const editable = editableQueueStates.has(job.status);
+                const alternativeLabel = alternativeGroupLabel(job);
                 return `<div class="queue-item d-flex flex-wrap justify-content-between align-items-center gap-3">
                     <div class="flex-grow-1"><strong>${escapeHtml(job.courseName)}</strong> · ${escapeHtml(job.teacher)}
                         <span class="badge ${badgeClass}">${escapeHtml(label)}</span>
                         <div class="queue-meta">${escapeHtml(job.clazzId)} · ${new Date(job.startTime).toLocaleString()} · ${job.attempts}/${job.maxAttempts} 次 · ${job.intervalMode === 'fixed' ? `等间隔 ${job.minIntervalMs}ms` : `随机 ${job.minIntervalMs}-${job.maxIntervalMs}ms`}${job.firstOffsetMs ? ` · 偏移 ${job.firstOffsetMs}ms` : ''} · ${escapeHtml(channelLabel(job.channel || 'direct'))}</div>
-                        <div class="queue-meta">${escapeHtml(job.message || '')}${job.warning ? ` · ${escapeHtml(job.warning)}` : ''}</div>
+                        <div class="queue-meta">${escapeHtml(job.message || '')}${job.warning ? ` · ${escapeHtml(job.warning)}` : ''}${alternativeLabel ? ` · 备选组：${escapeHtml(alternativeLabel)}` : ''}</div>
                     </div>
                     <div class="queue-item-actions d-flex gap-2">
                         ${editable ? `<button class="btn btn-sm btn-outline-primary edit-job-btn" data-job-id="${escapeHtml(job.id)}" type="button">编辑</button>` : ''}
@@ -1135,6 +1239,7 @@
         document.getElementById('intervalModeSelect').addEventListener('change', updateIntervalModeUi);
         document.getElementById('editIntervalModeSelect').addEventListener('change', updateEditIntervalModeUi);
         document.getElementById('queueEditForm').addEventListener('submit', updateQueueJob);
+        document.getElementById('queueAddForm').addEventListener('submit', confirmQueueAdd);
         document.getElementById('clearQueueBtn').addEventListener('click', async () => {
             const { data } = await apiFetch('/api/queue/clear', { method: 'POST' });
             if (!data.success) showToast(data.error || '清空失败', true);

@@ -152,6 +152,105 @@ def _official_queue_bootstrap(channels: list[str]) -> str:
         }}
     }}
 
+    function chooseQueueMode(context, callback) {{
+        var resolved = false;
+        function resolve(value) {{
+            if (resolved) return;
+            resolved = true;
+            callback(value);
+        }}
+        var request = new XMLHttpRequest();
+        request.open('GET', '/api/queue', true);
+        request.onreadystatechange = function() {{
+            if (request.readyState !== 4) return;
+            var result = {{}};
+            try {{ result = JSON.parse(request.responseText || '{{}}'); }} catch (error) {{}}
+            if (request.status < 200 || request.status >= 300 || !result.success) {{
+                notify('error', result.error || '读取队列失败');
+                resolve(null);
+                return;
+            }}
+            var active = {{waiting: true, preparing: true, submitting: true, retry_wait: true, submitted: true}};
+            var allJobs = result.jobs || [];
+            var jobs = allJobs.filter(function(job) {{
+                return active[job.status] && value(job.batchId) === value(context.batch.code) &&
+                    value(job.clazzId) !== context.clazzId;
+            }});
+            var seen = {{}};
+            var choices = [];
+            jobs.forEach(function(job) {{
+                var key = value(job.alternativeGroupId) || value(job.batchId) + ':' + value(job.clazzId);
+                if (seen[key]) return;
+                seen[key] = true;
+                var members = [];
+                allJobs.forEach(function(candidate) {{
+                    var candidateKey = value(candidate.alternativeGroupId) ||
+                        value(candidate.batchId) + ':' + value(candidate.clazzId);
+                    if (candidateKey !== key) return;
+                    if (members.some(function(member) {{ return value(member.clazzId) === value(candidate.clazzId); }})) return;
+                    members.push(candidate);
+                }});
+                members.sort(function(left, right) {{
+                    return Number(left.alternativePriority || 0) - Number(right.alternativePriority || 0);
+                }});
+                var labels = members.map(function(member) {{
+                    var course = value(member.courseName) + ' · ' + value(member.teacher);
+                    if (!value(member.alternativeGroupId)) return course;
+                    return Number(member.alternativePriority || 0) > 0
+                        ? '第 ' + value(member.alternativePriority) + ' 备选：' + course
+                        : '主选：' + course;
+                }});
+                choices.push({{id: value(job.id), label: labels.join(' → ')}});
+            }});
+            if (!choices.length) {{
+                resolve('');
+                return;
+            }}
+
+            var existing = document.getElementById('xsxk-queue-mode-dialog');
+            if (existing) {{
+                notify('warning', '请先完成当前添加操作');
+                resolve(null);
+                return;
+            }}
+            var wrapper = document.createElement('div');
+            wrapper.id = 'xsxk-queue-mode-dialog';
+            wrapper.className = 'el-message-box__wrapper';
+            wrapper.style.zIndex = '3000';
+            wrapper.innerHTML = '<div class="el-message-box"><div class="el-message-box__header">' +
+                '<div class="el-message-box__title"><span>添加到队列</span></div></div>' +
+                '<div class="el-message-box__content"><div class="el-message-box__message"><p>添加方式</p></div>' +
+                '<select class="el-input__inner xsxk-queue-mode-select"></select></div>' +
+                '<div class="el-message-box__btns"><button type="button" class="el-button el-button--default xsxk-mode-cancel">' +
+                '<span>取消</span></button><button type="button" class="el-button el-button--default el-button--primary xsxk-mode-confirm">' +
+                '<span>添加</span></button></div></div>';
+            var select = wrapper.querySelector('.xsxk-queue-mode-select');
+            var direct = document.createElement('option');
+            direct.value = '';
+            direct.textContent = '直接添加（独立任务）';
+            select.appendChild(direct);
+            choices.forEach(function(choice) {{
+                var option = document.createElement('option');
+                option.value = choice.id;
+                option.textContent = '添加为“' + choice.label + '”的下一备选';
+                select.appendChild(option);
+            }});
+            function close(value) {{
+                if (wrapper.parentNode) wrapper.parentNode.removeChild(wrapper);
+                resolve(value);
+            }}
+            wrapper.querySelector('.xsxk-mode-cancel').onclick = function() {{ close(null); }};
+            wrapper.querySelector('.xsxk-mode-confirm').onclick = function() {{ close(select.value); }};
+            document.body.appendChild(wrapper);
+            select.focus();
+        }};
+        request.onerror = function() {{
+            notify('error', '读取队列失败：网络错误');
+            resolve(null);
+        }};
+        request.send();
+    }}
+
     function needsSchoolOptions(course, batch, system) {{
         return value(batch.typeCode) === '01' || value(course.hasTest) === '1' ||
             !!(system && value(system.needBook) === '1' && value(batch.canSelectBook) === '1');
@@ -260,6 +359,7 @@ def _official_queue_bootstrap(channels: list[str]) -> str:
             chooseVolunteer: value(options.chooseVolunteer),
             testClazzId: value(options.testClazzId),
             needBook: value(options.needBook),
+            alternativeToJobId: value(context.alternativeToJobId),
             channels: queueChannels
         }}));
     }}
@@ -290,21 +390,28 @@ def _official_queue_bootstrap(channels: list[str]) -> str:
         }};
         pending[clazzId] = true;
         setButtonDisabled(context.button, true);
-        if (needsSchoolOptions(course, batch, system)) {{
-            if (!app || typeof app.selectCourse !== 'function') {{
+        chooseQueueMode(context, function(alternativeToJobId) {{
+            if (alternativeToJobId === null) {{
                 release(context);
-                notify('error', '校方选择配置不可用');
                 return;
             }}
-            ensureQueueBridge(app);
-            if (app.__xsxkQueueContext) release(app.__xsxkQueueContext);
-            app.__xsxkQueueContext = context;
-            app.selectCourse(course);
-            app.dialogParam.canSelectParam.title = '加入队列';
-            setQueueDialogLabel(context);
-            return;
-        }}
-        sendQueue(context, {{}});
+            context.alternativeToJobId = alternativeToJobId;
+            if (needsSchoolOptions(course, batch, system)) {{
+                if (!app || typeof app.selectCourse !== 'function') {{
+                    release(context);
+                    notify('error', '校方选择配置不可用');
+                    return;
+                }}
+                ensureQueueBridge(app);
+                if (app.__xsxkQueueContext) release(app.__xsxkQueueContext);
+                app.__xsxkQueueContext = context;
+                app.selectCourse(course);
+                app.dialogParam.canSelectParam.title = '加入队列';
+                setQueueDialogLabel(context);
+                return;
+            }}
+            sendQueue(context, {{}});
+        }});
     }};
 }})();
 """
@@ -1252,6 +1359,12 @@ def api_queue():
     secret_val = data.get("secretVal")
     course_name = data.get("courseName", "未知课程")
     teacher = data.get("teacher", "未知教师")
+    alternative_to_job_id = data.get("alternativeToJobId")
+    if alternative_to_job_id not in (None, "") and (
+        not isinstance(alternative_to_job_id, str)
+        or len(alternative_to_job_id) > 64
+    ):
+        return jsonify({"success": False, "error": "备选任务参数无效"}), 400
     selection_options: dict[str, str] = {}
     for key, max_length in (
         ("chooseVolunteer", 20),
@@ -1321,6 +1434,7 @@ def api_queue():
                 teacher=teacher,
                 **retry_config,
                 selection_options=selection_options,
+                alternative_to_job_id=alternative_to_job_id or None,
                 transport=transport,
                 channel=channel,
             )

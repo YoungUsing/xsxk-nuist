@@ -256,6 +256,179 @@ class QueueManagerTests(unittest.TestCase):
         self.assertEqual(internal["nextAttemptAt"], expected)
         manager.shutdown()
 
+    def test_alternative_group_cancels_other_classes_after_selection(self):
+        manager = self.make_manager(lambda *args: {})
+        primary_direct = self.add(manager)
+        primary_vpn = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="clazz", secret_val="old", course_name="primary", teacher="teacher",
+            max_attempts=3, min_interval_ms=50, max_interval_ms=50, channel="vpn",
+        )
+        backup_direct = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="backup", secret_val="old", course_name="backup", teacher="teacher",
+            max_attempts=3, min_interval_ms=50, max_interval_ms=50,
+            alternative_to_job_id=primary_direct["id"],
+        )
+        backup_vpn = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="backup", secret_val="old", course_name="backup", teacher="teacher",
+            max_attempts=3, min_interval_ms=50, max_interval_ms=50, channel="vpn",
+            alternative_to_job_id=primary_direct["id"],
+        )
+
+        jobs = {job["id"]: job for job in manager.list_jobs("student")}
+        group_ids = {jobs[job_id]["alternativeGroupId"] for job_id in jobs}
+        self.assertEqual(len(group_ids), 1)
+        self.assertNotIn(None, group_ids)
+        self.assertEqual(jobs[primary_direct["id"]]["alternativePriority"], 0)
+        self.assertEqual(jobs[primary_vpn["id"]]["alternativePriority"], 0)
+        self.assertEqual(jobs[backup_direct["id"]]["alternativePriority"], 1)
+        self.assertEqual(jobs[backup_vpn["id"]]["alternativePriority"], 1)
+        for job_id in (backup_direct["id"], backup_vpn["id"]):
+            manager._jobs[job_id]["status"] = "submitted"
+            manager._jobs[job_id]["attempts"] = 1
+
+        confirmed = manager.confirm_from_websocket("student", "backup", "选课成功")
+
+        self.assertEqual(len(confirmed), 2)
+        jobs = {job["id"]: job for job in manager.list_jobs("student")}
+        self.assertEqual(jobs[backup_direct["id"]]["status"], "selected")
+        self.assertEqual(jobs[backup_vpn["id"]]["status"], "selected")
+        self.assertEqual(jobs[primary_direct["id"]]["status"], "cancelled")
+        self.assertEqual(jobs[primary_vpn["id"]]["status"], "cancelled")
+        self.assertIn("backup", jobs[primary_direct["id"]]["message"])
+        manager.shutdown()
+
+    def test_alternative_target_must_be_active_same_owner_and_batch(self):
+        manager = self.make_manager(lambda *args: {})
+        primary = self.add(manager)
+        common = dict(
+            auth_token="token", batch_begin_time="2099-01-01 00:00:00",
+            clazz_type="XGKC", clazz_id="backup", secret_val="old",
+            course_name="backup", teacher="teacher", max_attempts=3,
+            min_interval_ms=50, max_interval_ms=50,
+            alternative_to_job_id=primary["id"],
+        )
+        with self.assertRaisesRegex(ValueError, "不存在或已结束"):
+            manager.add_job(owner="other", batch_id="batch", **common)
+        with self.assertRaisesRegex(ValueError, "同一批次"):
+            manager.add_job(owner="student", batch_id="other-batch", **common)
+        manager.cancel_job("student", primary["id"])
+        with self.assertRaisesRegex(ValueError, "不存在或已结束"):
+            manager.add_job(owner="student", batch_id="batch", **common)
+        manager.shutdown()
+
+    def test_alternative_waits_until_all_primary_channels_fail(self):
+        manager = self.make_manager(lambda *args: {})
+        primary = self.add(manager)
+        primary_vpn = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="clazz", secret_val="old", course_name="course", teacher="teacher",
+            max_attempts=3, min_interval_ms=50, max_interval_ms=50, channel="vpn",
+        )
+        backup = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="backup", secret_val="old", course_name="backup", teacher="teacher",
+            max_attempts=3, min_interval_ms=50, max_interval_ms=50,
+            alternative_to_job_id=primary["id"],
+        )
+        primary_job = manager._jobs[primary["id"]]
+        primary_vpn_job = manager._jobs[primary_vpn["id"]]
+        backup_job = manager._jobs[backup["id"]]
+
+        primary_job["status"] = "submitting"
+        self.assertTrue(manager._alternative_waiting_for_predecessor_locked(backup_job))
+        primary_job["status"] = "submitted"
+        self.assertTrue(manager._alternative_waiting_for_predecessor_locked(backup_job))
+        primary_job["status"] = "retry_wait"
+        self.assertTrue(manager._alternative_waiting_for_predecessor_locked(backup_job))
+        primary_job["status"] = "unconfirmed"
+        self.assertTrue(manager._alternative_waiting_for_predecessor_locked(backup_job))
+        primary_job["status"] = "failed"
+        self.assertTrue(manager._alternative_waiting_for_predecessor_locked(backup_job))
+        primary_vpn_job["status"] = "failed"
+        self.assertFalse(manager._alternative_waiting_for_predecessor_locked(backup_job))
+        manager.shutdown()
+
+    def test_background_worker_starts_backup_only_after_primary_failure(self):
+        calls = []
+        observations = []
+
+        def submitter(_token, _batch, _clazz_type, clazz_id, *_args):
+            calls.append(clazz_id)
+            if clazz_id == "backup":
+                primary_status = manager._jobs[primary["id"]]["status"]
+                observations.append(primary_status)
+            return {"submitted": False, "retryable": False, "message": "明确失败"}
+
+        manager = QueueManager(
+            submitter=submitter,
+            course_getter=lambda *args: {
+                "code": 200,
+                "data": {"rows": [{"JXBID": args[-1], "secretVal": "fresh"}]},
+            },
+            selected_getter=lambda *args: {"success": True, "data": []},
+            clock=FakeClock(),
+            autostart=False,
+        )
+        primary = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2020-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="primary", secret_val="old", course_name="primary", teacher="teacher",
+            max_attempts=1, min_interval_ms=10, max_interval_ms=10,
+        )
+        backup = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2020-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="backup", secret_val="old", course_name="backup", teacher="teacher",
+            max_attempts=1, min_interval_ms=10, max_interval_ms=10,
+            alternative_to_job_id=primary["id"],
+        )
+
+        manager._ensure_started()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if manager._jobs[backup["id"]]["status"] == "failed":
+                break
+            time.sleep(0.02)
+
+        self.assertEqual(calls, ["primary", "backup"])
+        self.assertEqual(observations, ["failed"])
+        manager.shutdown()
+
+    def test_alternatives_receive_sequential_priorities(self):
+        manager = self.make_manager(lambda *args: {})
+        primary = self.add(manager)
+        first_backup = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="backup-1", secret_val="old", course_name="backup 1", teacher="teacher",
+            max_attempts=3, min_interval_ms=50, max_interval_ms=50,
+            alternative_to_job_id=primary["id"],
+        )
+        second_backup = manager.add_job(
+            owner="student", auth_token="token", batch_id="batch",
+            batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
+            clazz_id="backup-2", secret_val="old", course_name="backup 2", teacher="teacher",
+            max_attempts=3, min_interval_ms=50, max_interval_ms=50,
+            alternative_to_job_id=first_backup["id"],
+        )
+
+        self.assertEqual(primary["alternativePriority"], None)
+        jobs = {job["id"]: job for job in manager.list_jobs("student")}
+        self.assertEqual(jobs[primary["id"]]["alternativePriority"], 0)
+        self.assertEqual(jobs[first_backup["id"]]["alternativePriority"], 1)
+        self.assertEqual(jobs[second_backup["id"]]["alternativePriority"], 2)
+        self.assertEqual(jobs[first_backup["id"]]["message"], "等待主选失败")
+        self.assertEqual(jobs[second_backup["id"]]["message"], "等待第 1 备选失败")
+        manager.shutdown()
+
     def test_update_waiting_job_configuration_reschedules_first_attempt(self):
         manager = self.make_manager(lambda *args: {"submitted": True, "message": "ok"})
         job = self.add(manager)

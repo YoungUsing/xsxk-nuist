@@ -1,3 +1,4 @@
+import copy
 import json
 import logging
 import os
@@ -5,6 +6,7 @@ import re
 import secrets
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -52,6 +54,7 @@ logger = logging.getLogger("xsxk.app")
 queue_manager = QueueManager()
 _auth_contexts: dict[str, dict[str, Any]] = {}
 _auth_lock = threading.RLock()
+COURSE_CACHE_MAX_ENTRIES = 100
 
 _OFFICIAL_PROXY_PREFIXES = ("profile/", "elective/", "volunteer/", "web/")
 _OFFICIAL_TEXT_TYPES = ("text/html", "text/css", "javascript")
@@ -531,6 +534,37 @@ def _auth_context() -> Optional[dict[str, Any]]:
         return _auth_contexts.get(sid)
 
 
+def _course_cache_key(
+    batch_id: str, class_type: str, page_number: int, page_size: int
+) -> tuple[str, str, int, int]:
+    return batch_id, class_type, page_number, page_size
+
+
+def _store_course_cache(
+    context: dict[str, Any],
+    key: tuple[str, str, int, int],
+    courses: dict[str, Any],
+) -> None:
+    entry = {
+        "data": copy.deepcopy(courses),
+        "cached_at": int(time.time() * 1000),
+    }
+    with _auth_lock:
+        cache = context.setdefault("course_cache", {})
+        cache.pop(key, None)
+        cache[key] = entry
+        while len(cache) > COURSE_CACHE_MAX_ENTRIES:
+            cache.pop(next(iter(cache)))
+
+
+def _load_course_cache(
+    context: dict[str, Any], key: tuple[str, str, int, int]
+) -> Optional[dict[str, Any]]:
+    with _auth_lock:
+        entry = context.get("course_cache", {}).get(key)
+        return copy.deepcopy(entry) if isinstance(entry, dict) else None
+
+
 def _stop_context_websocket(context: Optional[dict[str, Any]]) -> None:
     if not isinstance(context, dict):
         return
@@ -646,6 +680,7 @@ def _set_auth_context(
             "gender": student.get("gender"),
         },
         "categories": {},
+        "course_cache": {},
         "transport": transport_map.get(primary_channel, primary_transport),
         "use_vpn": primary_channel == "vpn",
         "primary": primary_channel,
@@ -1256,17 +1291,42 @@ def api_courses():
     if page_number is None or page_size is None:
         return jsonify({"success": False, "error": "分页参数无效"}), 400
 
+    cache_key = _course_cache_key(batch_id, class_type, page_number, page_size)
     courses = _call_with_context(
         context, getList, context["token"], batch_id, class_type, page_number, page_size
     )
+    if isinstance(courses, dict) and courses.get("code") == 200:
+        _store_course_cache(context, cache_key, courses)
+        return jsonify({"success": True, "data": courses, "cached": False})
+
+    cached = _load_course_cache(context, cache_key)
+    if cached is not None:
+        reason = courses.get("msg") if isinstance(courses, dict) else None
+        logger.warning(
+            "courses refresh failed; using cache xh=%s batch=%s type=%s page=%s size=%s reason=%s",
+            _owner(context),
+            batch_id,
+            class_type,
+            page_number,
+            page_size,
+            reason or "request failed",
+        )
+        return jsonify(
+            {
+                "success": True,
+                "data": cached["data"],
+                "cached": True,
+                "cached_at": cached["cached_at"],
+                "warning": "实时刷新失败，已显示缓存课程",
+            }
+        )
+
     if courses is None:
         return jsonify({"success": False, "error": "请求课程列表失败"}), 502
-    if courses.get("code") != 200:
-        return (
-            jsonify({"success": False, "error": courses.get("msg") or "课程列表请求失败"}),
-            502,
-        )
-    return jsonify({"success": True, "data": courses})
+    return (
+        jsonify({"success": False, "error": courses.get("msg") or "课程列表请求失败"}),
+        502,
+    )
 
 
 @app.route("/api/add_course", methods=["POST"])

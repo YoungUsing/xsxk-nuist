@@ -944,6 +944,7 @@
                     body: JSON.stringify({ batchId, teachingClassType: state.selectedType, pageNumber: page, pageSize: state.pageSize })
                 });
                 if (!data.success) throw new Error(data.error || '课程加载失败');
+                if (data.cached) showToast(data.warning || '实时刷新失败，已显示缓存课程');
                 const responseData = data.data?.data || data.data || {};
                 state.rows = responseData.rows || [];
                 state.total = Number(responseData.total ?? state.rows.length);

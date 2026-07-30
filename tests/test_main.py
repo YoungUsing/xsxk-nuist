@@ -402,6 +402,63 @@ class MainTests(unittest.TestCase):
         self.assertEqual(result.status_code, 200)
         self.assertEqual(getter.call_args.args[3:], (3, 20))
 
+    def test_courses_falls_back_to_matching_cache(self):
+        self.login(); self.refresh()
+        payload = {
+            "code": 200,
+            "data": {"rows": [{"JXBID": "cached"}], "total": 1},
+        }
+        request_data = {
+            "batchId": "batch",
+            "teachingClassType": "XGKC",
+            "pageNumber": 2,
+            "pageSize": 20,
+        }
+        with patch.object(main, "getList", side_effect=[payload, None]):
+            fresh = self.client.post("/api/courses", json=request_data)
+            cached = self.client.post("/api/courses", json=request_data)
+
+        self.assertEqual(fresh.status_code, 200)
+        self.assertFalse(fresh.json["cached"])
+        self.assertEqual(cached.status_code, 200)
+        self.assertTrue(cached.json["cached"])
+        self.assertEqual(cached.json["data"], payload)
+        self.assertIsInstance(cached.json["cached_at"], int)
+
+    def test_courses_cache_does_not_cross_pagination_keys(self):
+        self.login(); self.refresh()
+        payload = {"code": 200, "data": {"rows": [], "total": 0}}
+        with patch.object(main, "getList", side_effect=[payload, None]):
+            self.client.post("/api/courses", json={
+                "batchId": "batch", "teachingClassType": "XGKC",
+                "pageNumber": 1, "pageSize": 20,
+            })
+            result = self.client.post("/api/courses", json={
+                "batchId": "batch", "teachingClassType": "XGKC",
+                "pageNumber": 2, "pageSize": 20,
+            })
+
+        self.assertEqual(result.status_code, 502)
+        self.assertFalse(result.json["success"])
+
+    def test_courses_business_failure_uses_cache(self):
+        self.login(); self.refresh()
+        payload = {"code": 200, "data": {"rows": [], "total": 0}}
+        request_data = {
+            "batchId": "batch", "teachingClassType": "XGKC",
+            "pageNumber": 1, "pageSize": 50,
+        }
+        with patch.object(
+            main,
+            "getList",
+            side_effect=[payload, {"code": 500, "msg": "系统繁忙"}],
+        ):
+            self.client.post("/api/courses", json=request_data)
+            result = self.client.post("/api/courses", json=request_data)
+
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(result.json["cached"])
+
     def test_business_failure_is_not_success(self):
         self.login()
         with patch.object(main, "addClass", return_value={"success": False, "submitted": False, "code": 500, "message": "失败"}):

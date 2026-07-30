@@ -17,6 +17,15 @@ def response(status=200, body=None, text=""):
 
 
 class ApiTests(unittest.TestCase):
+    @patch("nuist_xsxk_api.requests.Session.request")
+    def test_server_time_uses_short_timeout(self, request):
+        request.return_value = response(
+            body={"code": 200, "data": {"currentTime": 1_000, "onlineCount": 2}}
+        )
+
+        self.assertEqual(api.getSRVTime(), (1_000, 2))
+        self.assertEqual(request.call_args.kwargs["timeout"], api.TIME_SYNC_TIMEOUT)
+
     def test_parse_profile_batch_id(self):
         html = '<script>var batch = {"code":"B1","name":"x"};</script>'
         self.assertEqual(api._parse_profile_batch_id(html), "B1")

@@ -994,7 +994,7 @@ def api_server_time():
     token = _activate_context_transport(context)
     samples = _valid_int(request.args.get("samples"), 1, 7)
     try:
-        snapshot = queue_manager.clock.snapshot(force=True, samples=samples)
+        snapshot = queue_manager.clock.snapshot(force=False, samples=samples)
     finally:
         reset_transport(token)
     if not snapshot["success"]:

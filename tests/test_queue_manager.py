@@ -1,5 +1,6 @@
-import unittest
+import threading
 import time
+import unittest
 
 from queue_manager import QueueManager, ServerClock
 
@@ -110,6 +111,69 @@ class QueueManagerTests(unittest.TestCase):
         self.assertIsNone(internal["selection_options"])
         self.assertNotIn("selection_options", manager.list_jobs("student")[0])
         manager.shutdown()
+
+    def test_clock_sync_policy_freezes_before_start(self):
+        self.assertEqual(QueueManager._clock_sync_policy(9_999), (0, 1.0))
+        self.assertEqual(QueueManager._clock_sync_policy(20_000), (1, 3.0))
+        self.assertEqual(QueueManager._clock_sync_policy(60_000), (3, 10.0))
+
+    def test_background_clock_sync_does_not_block_or_overlap(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        class BlockingClock(FakeClock):
+            def sync(self, force=False, samples=None):
+                started.set()
+                release.wait(timeout=1)
+                return True
+
+        manager = QueueManager(clock=BlockingClock(), autostart=False)
+        before = time.monotonic()
+        self.assertTrue(manager._schedule_clock_sync(None, 1))
+        self.assertLess(time.monotonic() - before, 0.1)
+        self.assertTrue(started.wait(timeout=0.5))
+        self.assertFalse(manager._schedule_clock_sync(None, 1))
+        release.set()
+        manager.shutdown()
+
+    def test_due_job_runs_while_initial_clock_sync_is_slow(self):
+        sync_started = threading.Event()
+        release_sync = threading.Event()
+        submitted = threading.Event()
+
+        class SlowUnavailableClock:
+            def now_ms(self):
+                return None
+
+            def sync(self, force=False, samples=None):
+                sync_started.set()
+                release_sync.wait(timeout=1)
+                return False
+
+        manager = QueueManager(
+            submitter=lambda *args: submitted.set() or {
+                "submitted": False,
+                "retryable": False,
+                "message": "done",
+            },
+            clock=SlowUnavailableClock(),
+            autostart=False,
+        )
+        job = self.add(manager)
+        internal = manager._jobs[job["id"]]
+        internal["prepared"] = True
+        internal["nextAttemptAt"] = int(time.time() * 1000) + 20_000
+
+        try:
+            manager._ensure_started()
+            self.assertTrue(sync_started.wait(timeout=0.5))
+            with manager._condition:
+                internal["nextAttemptAt"] = int(time.time() * 1000) - 1
+                manager._condition.notify_all()
+            self.assertTrue(submitted.wait(timeout=0.5))
+        finally:
+            release_sync.set()
+            manager.shutdown()
 
     def test_websocket_success_confirms_matching_submitted_jobs(self):
         manager = self.make_manager(lambda *args: {})
@@ -675,6 +739,28 @@ class ServerClockTests(unittest.TestCase):
         # now_ms needs a wall reading after probes are exhausted
         clock._wall_time = lambda: 1.0
         self.assertIsNotNone(clock.now_ms())
+
+    def test_concurrent_sync_does_not_duplicate_probes(self):
+        started = threading.Event()
+        release = threading.Event()
+        calls = 0
+
+        def probe():
+            nonlocal calls
+            calls += 1
+            started.set()
+            release.wait(timeout=1)
+            return 1_000, 1
+
+        clock = ServerClock(time_getter=probe, samples=1)
+        worker = threading.Thread(target=lambda: clock.sync(force=True))
+        worker.start()
+        self.assertTrue(started.wait(timeout=0.5))
+        self.assertFalse(clock.sync(force=True))
+        self.assertEqual(calls, 1)
+        release.set()
+        worker.join(timeout=1)
+        self.assertFalse(worker.is_alive())
 
 
 

@@ -16,6 +16,7 @@ DIRECT_BASE_URL = "https://xsxk.nuist.edu.cn/xsxk"
 WEBVPN_BASE_URL = DEFAULT_WEBVPN_PREFIX
 BASE_URL = DIRECT_BASE_URL
 REQUEST_TIMEOUT = 10
+TIME_SYNC_TIMEOUT = 2
 _transport: ContextVar[Optional["XsxkTransport"]] = ContextVar("xsxk_transport", default=None)
 SUPPORTED_TEACHING_CLASS_TYPES = {
     "XGKC",
@@ -101,7 +102,7 @@ def _safe_json(response: requests.Response) -> Optional[dict[str, Any]]:
 
 def getSRVTime() -> Tuple[Optional[int], Optional[int]]:
     try:
-        response = get_transport().post("/web/now")
+        response = get_transport().post("/web/now", timeout=TIME_SYNC_TIMEOUT)
         response.raise_for_status()
         result = _safe_json(response)
         if not result or result.get("code") != 200:

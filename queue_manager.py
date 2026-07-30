@@ -3,7 +3,7 @@ import random
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Callable, Optional
 from zoneinfo import ZoneInfo
@@ -39,6 +39,9 @@ ALTERNATIVE_FAILURE_STATES = {"failed", "cancelled"}
 
 logger = logging.getLogger("xsxk.queue")
 
+CLOCK_FREEZE_WINDOW_MS = 10_000
+PREPARE_LEAD_MS = 30_000
+
 
 class ServerClock:
     """School-server time via RTT midpoint; keep the lowest half-RTT sample."""
@@ -55,6 +58,7 @@ class ServerClock:
         self._monotonic = monotonic
         self._samples = max(1, int(samples))
         self._lock = threading.Lock()
+        self._sync_lock = threading.Lock()
         self._offset_ms: Optional[float] = None
         self._last_success = 0.0
         self._online_count: Optional[int] = None
@@ -76,24 +80,31 @@ class ServerClock:
                 return True
             count = max(1, int(samples if samples is not None else self._samples))
 
-        best: Optional[tuple[float, int, Optional[int]]] = None
-        for index in range(count):
-            sample = self._probe()
-            if sample is not None and (best is None or sample[1] < best[1]):
-                best = sample
-            if index + 1 < count:
-                time.sleep(0.02)
+        # A page refresh and the scheduler can request a sync at the same time.
+        # Reuse the current estimate instead of multiplying traffic to /web/now.
+        if not self._sync_lock.acquire(blocking=False):
+            return self.ready()
+        try:
+            best: Optional[tuple[float, int, Optional[int]]] = None
+            for index in range(count):
+                sample = self._probe()
+                if sample is not None and (best is None or sample[1] < best[1]):
+                    best = sample
+                if index + 1 < count:
+                    time.sleep(0.02)
 
-        with self._lock:
-            if best is None:
-                return self._offset_ms is not None and self._monotonic() - self._last_success <= 120
-            offset, uncertainty, online_count = best
-            self._offset_ms = offset
-            if online_count is not None:
-                self._online_count = online_count
-            self._uncertainty_ms = uncertainty
-            self._last_success = self._monotonic()
-            return True
+            with self._lock:
+                if best is None:
+                    return self._offset_ms is not None and self._monotonic() - self._last_success <= 120
+                offset, uncertainty, online_count = best
+                self._offset_ms = offset
+                if online_count is not None:
+                    self._online_count = online_count
+                self._uncertainty_ms = uncertainty
+                self._last_success = self._monotonic()
+                return True
+        finally:
+            self._sync_lock.release()
 
     def ready(self) -> bool:
         with self._lock:
@@ -143,6 +154,8 @@ class QueueManager:
         self._jobs: dict[str, dict[str, Any]] = {}
         self._running: set[str] = set()
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="xsxk-job")
+        self._clock_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="xsxk-clock")
+        self._clock_sync_future: Optional[Future[bool]] = None
         self._thread: Optional[threading.Thread] = None
         self._stopping = False
 
@@ -772,6 +785,36 @@ class QueueManager:
 
         self._executor.submit(run)
 
+    @staticmethod
+    def _clock_sync_policy(nearest_ms: Optional[int]) -> tuple[int, float]:
+        if nearest_ms is not None and nearest_ms <= CLOCK_FREEZE_WINDOW_MS:
+            return 0, 1.0
+        if nearest_ms is not None and nearest_ms <= 30_000:
+            return 1, 3.0
+        if nearest_ms is not None and nearest_ms <= 120_000:
+            return 3, 10.0
+        return 3, 30.0
+
+    def _schedule_clock_sync(self, transport: Any, samples: int) -> bool:
+        with self._condition:
+            if self._stopping:
+                return False
+            if self._clock_sync_future is not None and not self._clock_sync_future.done():
+                return False
+
+            def sync() -> bool:
+                token = use_transport(transport)
+                try:
+                    return self.clock.sync(force=True, samples=samples)
+                except Exception:
+                    logger.exception("background server clock sync failed")
+                    return False
+                finally:
+                    reset_transport(token)
+
+            self._clock_sync_future = self._clock_executor.submit(sync)
+            return True
+
     def _run(self) -> None:
         next_sync = 0.0
         while True:
@@ -779,50 +822,33 @@ class QueueManager:
                 sample_transport = None
                 nearest_ms: Optional[int] = None
                 server_preview = self.clock.now_ms()
+                time_preview = (
+                    server_preview if server_preview is not None else int(time.time() * 1000)
+                )
                 with self._condition:
                     for job in self._jobs.values():
                         if job.get("transport") is not None and job["status"] in ACTIVE_STATES:
                             sample_transport = job.get("transport")
                         if job["status"] in ACTIVE_STATES:
                             first_at = int(job.get("nextAttemptAt") or job.get("startTime") or 0)
-                            if server_preview is not None:
-                                delta = first_at - server_preview
-                                if nearest_ms is None or delta < nearest_ms:
-                                    nearest_ms = delta
-                samples = 5 if nearest_ms is not None and nearest_ms <= 30_000 else None
-                if sample_transport is not None:
-                    token = use_transport(sample_transport)
-                    try:
-                        self.clock.sync(force=True, samples=samples)
-                    finally:
-                        reset_transport(token)
-                else:
-                    self.clock.sync(force=True, samples=samples)
-                if nearest_ms is None:
-                    interval = 30.0
-                elif nearest_ms <= 5_000:
-                    interval = 1.0
-                elif nearest_ms <= 30_000:
-                    interval = 3.0
-                elif nearest_ms <= 120_000:
-                    interval = 10.0
-                else:
-                    interval = 30.0
+                            delta = first_at - time_preview
+                            if nearest_ms is None or delta < nearest_ms:
+                                nearest_ms = delta
+                samples, interval = self._clock_sync_policy(nearest_ms)
+                if samples:
+                    self._schedule_clock_sync(sample_transport, samples)
                 next_sync = time.monotonic() + interval
             with self._condition:
                 if self._stopping:
                     return
-                server_now = self.clock.now_ms()
-                if server_now is None:
-                    self._condition.wait(timeout=1)
-                    continue
+                server_now = self.clock.now_ms() or int(time.time() * 1000)
                 for job in list(self._jobs.values()):
                     if job["id"] in self._running:
                         continue
                     status = job["status"]
                     if status == "waiting" and not job["prepared"]:
                         first_at = int(job.get("nextAttemptAt") or job["startTime"])
-                        prepare_at = min(job["startTime"], first_at) - 2000
+                        prepare_at = min(job["startTime"], first_at) - PREPARE_LEAD_MS
                         if (
                             server_now >= prepare_at
                             and not self._alternative_waiting_for_predecessor_locked(job)
@@ -980,4 +1006,5 @@ class QueueManager:
             self._condition.notify_all()
         if self._thread and wait:
             self._thread.join(timeout=2)
+        self._clock_executor.shutdown(wait=wait, cancel_futures=True)
         self._executor.shutdown(wait=wait, cancel_futures=True)

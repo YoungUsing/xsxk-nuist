@@ -79,7 +79,7 @@ uv run python main.py
 3. 经 WebVPN 前缀访问选课接口（路径追加 `?enlink-vpn`）
 4. 登录态绑定该传输通道，课程查询、选课、退选、队列任务复用同一会话
 
-校内直连时无需勾选。WebVPN 链路参考并适配了 [airline233/nuist-xsxk](https://github.com/airline233/nuist-xsxk) 的实现。
+校内直连时无需勾选。
 
 ## 定时任务
 
@@ -97,6 +97,18 @@ uv run python main.py
 收到校方“选课成功”消息后会立即把对应教学班标记为“已选中”，页面弹出成功提示；原有
 已选课程列表轮询仍作为断线或消息丢失时的兜底确认。直连与 WebVPN 会自动使用对应的
 `wss://` 地址，调整主链路后 WebSocket 也会重连。
+
+## 致谢与开源许可
+
+特别感谢 [airline233/Nuist-xsxk](https://github.com/airline233/Nuist-xsxk)：本项目的
+WebVPN 登录与传输流程，以及校方 WebSocket 的连接地址、Cookie 鉴权、心跳、重连和选课结果处理，
+均参考其实现并在此基础上进行了重构与适配。
+
+相关派生实现主要位于 [`vpnlogin.py`](vpnlogin.py) 和
+[`school_websocket.py`](school_websocket.py)。原始工作版权归 airline233 所有，并依据
+[Apache License 2.0](LICENSES/Apache-2.0.txt) 使用；具体来源、修改范围和版权声明见
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。本项目其余原创代码依据根目录的
+[MIT License](LICENSE) 发布。第三方依赖仍分别适用其各自的许可证。
 
 ## 真实联调
 

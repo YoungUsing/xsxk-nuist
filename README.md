@@ -155,3 +155,8 @@ bash build.sh
 git tag v0.1.6
 git push origin v0.1.6
 ```
+
+## 跨平台重构
+
+Windows / Android 本地独立应用的技术选型、架构、迁移步骤与验收标准见
+[跨平台重构方案](docs/refactor-plan.md)。

@@ -32,6 +32,7 @@ MANIFEST
 *.manifest
 *.spec
 !xsxk-nuist.spec
+!xsxk-nuist-desktop.spec
 
 # Installer logs
 pip-log.txt

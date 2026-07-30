@@ -608,6 +608,11 @@ class QueueManager:
                 for job in self._jobs.values()
             )
 
+    def has_any_active_jobs(self) -> bool:
+        """Return whether any account has work that would be interrupted by exit."""
+        with self._condition:
+            return any(job["status"] in ACTIVE_STATES for job in self._jobs.values())
+
     def cancel_job(self, owner: str, job_id: str) -> bool:
         with self._condition:
             job = self._jobs.get(job_id)
@@ -632,6 +637,19 @@ class QueueManager:
                     continue
                 if job["status"] in CANCELABLE_STATES:
                     self._terminal_locked(job, "cancelled", "任务已取消")
+                    count += 1
+                elif job["status"] == "submitting":
+                    job["cancel_requested"] = True
+            self._condition.notify_all()
+        return count
+
+    def cancel_all_active(self) -> int:
+        """Cancel active jobs across all in-memory owners during application shutdown."""
+        count = 0
+        with self._condition:
+            for job in self._jobs.values():
+                if job["status"] in CANCELABLE_STATES:
+                    self._terminal_locked(job, "cancelled", "应用退出，任务已取消")
                     count += 1
                 elif job["status"] == "submitting":
                     job["cancel_requested"] = True

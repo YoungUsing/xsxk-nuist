@@ -42,7 +42,8 @@ def _app_root() -> Path:
 app = Flask(
     __name__,
     template_folder=str(_app_root() / "templates"),
-    static_folder=None,
+    static_folder=str(_app_root() / "assets"),
+    static_url_path="/assets",
 )
 app.secret_key = os.environ.get("XSXK_SECRET_KEY") or secrets.token_hex(32)
 app.config.update(
@@ -804,6 +805,17 @@ def _clear_auth_context() -> None:
             context = _auth_contexts.pop(sid, None)
         _stop_context_websocket(context)
     session.clear()
+
+
+def shutdown_app_runtime() -> None:
+    """Stop process-owned sessions and background work before desktop exit."""
+    with _auth_lock:
+        contexts = list(_auth_contexts.values())
+        _auth_contexts.clear()
+    for context in contexts:
+        _stop_context_websocket(context)
+    queue_manager.cancel_all_active()
+    queue_manager.shutdown(wait=False)
 
 
 def _student_view(student: Any) -> dict[str, Any]:

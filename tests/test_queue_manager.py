@@ -94,6 +94,7 @@ class QueueManagerTests(unittest.TestCase):
                 "message": "已进入队列",
             }
         )
+
         job = manager.add_job(
             owner="student", auth_token="token", batch_id="batch",
             batch_begin_time="2099-01-01 00:00:00", clazz_type="XGKC",
@@ -111,6 +112,18 @@ class QueueManagerTests(unittest.TestCase):
         self.assertIsNone(internal["selection_options"])
         self.assertNotIn("selection_options", manager.list_jobs("student")[0])
         manager.shutdown()
+
+    def test_global_active_job_helpers_support_desktop_shutdown(self):
+        manager = self.make_manager(lambda *args: {})
+        self.add(manager)
+        try:
+            self.assertTrue(manager.has_any_active_jobs())
+            self.assertEqual(manager.cancel_all_active(), 1)
+            self.assertFalse(manager.has_any_active_jobs())
+            self.assertEqual(manager.list_jobs("student")[0]["status"], "cancelled")
+            self.assertEqual(manager.cancel_all_active(), 0)
+        finally:
+            manager.shutdown()
 
     def test_clock_sync_policy_freezes_before_start(self):
         self.assertEqual(QueueManager._clock_sync_policy(9_999), (0, 1.0))

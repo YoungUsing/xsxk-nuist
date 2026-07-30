@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>南信大选课助手</title>
     <link rel="icon" href="data:,">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="/assets/vendor/bootstrap/bootstrap.min.css" rel="stylesheet">
     <style>
         body { color: #202428; }
         .app-shell { max-width: 1180px; }
@@ -394,7 +394,7 @@
         </div>
     </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="/assets/vendor/bootstrap/bootstrap.bundle.min.js"></script>
     <script>
         const state = {
             student: null,
@@ -1431,17 +1431,19 @@
         }
 
         document.getElementById('syncTimeBtn').addEventListener('click', syncServerTime);
-        document.getElementById('openOfficialBtn').addEventListener('click', () => {
+        document.getElementById('openOfficialBtn').addEventListener('click', async () => {
             const batch = currentBatch();
             if (!batch?.code) {
                 showToast('请先选择批次', true);
                 return;
             }
-            window.open(
-                `/official/elective/grablessons?batchId=${encodeURIComponent(batch.code)}`,
-                '_blank',
-                'noopener'
-            );
+            const path = `/official/elective/grablessons?batchId=${encodeURIComponent(batch.code)}`;
+            if (window.pywebview?.api?.open_official) {
+                const result = await window.pywebview.api.open_official(path);
+                if (!result?.success) showToast(result?.error || '打开官方页面失败', true);
+                return;
+            }
+            window.open(path, '_blank', 'noopener');
         });
                         document.getElementById('batchSelect').addEventListener('change', refreshBatch);
         document.getElementById('loadCoursesBtn').addEventListener('click', () => loadCourses(1));

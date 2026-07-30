@@ -13,6 +13,7 @@ onnx_datas, onnx_binaries, onnx_hidden = collect_all("onnxruntime")
 
 datas = [
     (str(project / "templates"), "templates"),
+    (str(project / "assets"), "assets"),
     (str(project / ".env.example"), "."),
 ]
 datas += ddddocr_datas

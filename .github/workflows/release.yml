@@ -69,14 +69,30 @@ jobs:
             os_tag: windows
             arch_tag: x64
             extension: .exe
+            variant: desktop
+            artifact_suffix: ""
+            spec: xsxk-nuist-desktop.spec
+          - os: windows-latest
+            os_tag: windows
+            arch_tag: x64
+            extension: .exe
+            variant: webui
+            artifact_suffix: -webui
+            spec: xsxk-nuist.spec
           - os: macos-latest
             os_tag: macos
             arch_tag: arm64
             extension: ""
+            variant: webui
+            artifact_suffix: ""
+            spec: xsxk-nuist.spec
           - os: ubuntu-22.04
             os_tag: linux
             arch_tag: x64
             extension: ""
+            variant: webui
+            artifact_suffix: ""
+            spec: xsxk-nuist.spec
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -87,9 +103,14 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
+        shell: bash
         run: |
           uv python install
-          uv sync --frozen
+          if [[ "${{ matrix.variant }}" == "desktop" ]]; then
+            uv sync --frozen --extra desktop
+          else
+            uv sync --frozen
+          fi
           uv pip install pyinstaller
 
       - name: Build standalone binary
@@ -97,9 +118,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv run pyinstaller --noconfirm --clean xsxk-nuist.spec
+          uv run pyinstaller --noconfirm --clean "${{ matrix.spec }}"
           mkdir -p dist/release
-          artifact="xsxk-nuist-v${{ needs.metadata.outputs.version }}-${{ matrix.os_tag }}-${{ matrix.arch_tag }}${{ matrix.extension }}"
+          artifact="xsxk-nuist-v${{ needs.metadata.outputs.version }}-${{ matrix.os_tag }}-${{ matrix.arch_tag }}${{ matrix.artifact_suffix }}${{ matrix.extension }}"
           if [[ "${{ matrix.os_tag }}" == "windows" ]]; then
             src="dist/xsxk-nuist.exe"
           else
@@ -110,6 +131,11 @@ jobs:
           cp "$src" "$out"
           echo "name=${artifact}" >> "${GITHUB_OUTPUT}"
           ls -lh dist/release
+
+      - name: Smoke test Windows desktop binary
+        if: matrix.variant == 'desktop'
+        shell: pwsh
+        run: '& "dist/xsxk-nuist.exe" --smoke-test'
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -141,6 +167,7 @@ jobs:
           find release-assets -type f -print
           find release-assets -type f -exec cp {} dist/release/ \;
           windows="xsxk-nuist-v${VERSION}-windows-x64.exe"
+          windows_webui="xsxk-nuist-v${VERSION}-windows-x64-webui.exe"
           macos="xsxk-nuist-v${VERSION}-macos-arm64"
           linux="xsxk-nuist-v${VERSION}-linux-x64"
           chmod +x "dist/release/${linux}" "dist/release/${macos}"
@@ -149,15 +176,17 @@ jobs:
 
           | 平台 | 架构 | 文件 |
           | --- | --- | --- |
-          | Windows | x64 | \`${windows}\` |
+          | Windows 内置窗口版 | x64 | \`${windows}\` |
+          | Windows 浏览器 WebUI 版 | x64 | \`${windows_webui}\` |
           | macOS | Apple Silicon (arm64) | \`${macos}\` |
           | Linux | x64 | \`${linux}\` |
 
           ## 运行
 
-          - **Windows**：下载 Windows 可执行文件后直接运行。
+          - **Windows 内置窗口版**：下载标准 Windows 文件后直接运行；无需安装 Python。若系统缺少 WebView2，程序会引导安装。
+          - **Windows 浏览器 WebUI 版**：文件名带 \`-webui\`，启动后在默认浏览器打开页面。
           - **macOS / Linux**：下载后执行 \`chmod +x <文件名>\`，再从终端启动。
-          - 程序启动后打开 \`http://127.0.0.1:5000\`。
+          - **macOS / Linux**：程序启动后会在默认浏览器打开 \`http://127.0.0.1:5000\`。
 
           ## 变更记录
           EOF
@@ -181,6 +210,7 @@ jobs:
           generate_release_notes: true
           files: |
             dist/release/xsxk-nuist-v${{ needs.metadata.outputs.version }}-windows-x64.exe
+            dist/release/xsxk-nuist-v${{ needs.metadata.outputs.version }}-windows-x64-webui.exe
             dist/release/xsxk-nuist-v${{ needs.metadata.outputs.version }}-macos-arm64
             dist/release/xsxk-nuist-v${{ needs.metadata.outputs.version }}-linux-x64
           fail_on_unmatched_files: true

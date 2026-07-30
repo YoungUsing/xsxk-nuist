@@ -128,9 +128,11 @@ uv run python -m unittest discover -s tests -v
 1. 打开 [Releases](https://github.com/YoungUsing/xsxk-nuist/releases)
 2. 下载对应平台文件并运行
    - Windows: `xsxk-nuist-v0.1.5-windows-x64.exe`
+   - Windows 浏览器 WebUI: `xsxk-nuist-v0.1.5-windows-x64-webui.exe`
    - macOS (Apple Silicon): `xsxk-nuist-v0.1.5-macos-arm64`
    - Linux x64: `xsxk-nuist-v0.1.5-linux-x64`
-3. 程序启动后会自动用默认浏览器打开 `http://127.0.0.1:5000`（可用环境变量 `XSXK_OPEN_BROWSER=0` 关闭）
+3. 标准 Windows 版在内置 WebView2 窗口中运行，不弹控制台或外部浏览器；若缺少 WebView2，程序会引导安装
+4. 文件名带 `-webui` 的 Windows 版以及 macOS / Linux 版会用默认浏览器打开 `http://127.0.0.1:5000`（可用环境变量 `XSXK_OPEN_BROWSER=0` 关闭）
 
 本地自行打包：
 
@@ -138,6 +140,9 @@ uv run python -m unittest discover -s tests -v
 # Windows（仓库根目录）
 .\build.ps1
 ```
+
+Windows 构建使用 `desktop` 可选依赖，同时生成内置窗口版和浏览器 WebUI 版。开发时仍可运行
+`uv run python main.py` 使用浏览器模式；两种模式共享同一套页面和 API。
 
 ```bash
 # macOS / Linux（仓库根目录）

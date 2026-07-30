@@ -30,10 +30,11 @@ def setup_logging(level: Optional[str] = None) -> logging.Logger:
     root.setLevel(log_level)
 
     formatter = logging.Formatter(DEFAULT_FORMAT, datefmt=DEFAULT_DATEFMT)
-    stream = logging.StreamHandler(sys.stderr)
-    stream.setFormatter(formatter)
-    stream.setLevel(log_level)
-    root.addHandler(stream)
+    if sys.stderr is not None:
+        stream = logging.StreamHandler(sys.stderr)
+        stream.setFormatter(formatter)
+        stream.setLevel(log_level)
+        root.addHandler(stream)
 
     log_file = (os.environ.get("XSXK_LOG_FILE") or "").strip()
     if log_file:

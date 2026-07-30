@@ -41,6 +41,8 @@
         .jxb-title > span:first-child { min-width: 0; overflow-wrap: anywhere; }
         .course-status-badges { display: inline-flex; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
         .jxb-detail { font-size: .86rem; color: #495057; margin-bottom: 3px; }
+        .jxb-detail-label { color: #6c757d; }
+        .sports-detail-group { border-top: 1px solid #e9ecef; margin-top: 8px; padding-top: 7px; }
         .jxb-footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 10px; }
         .plain-card-container { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; padding: 16px; }
         .pagination-container { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; padding: 16px; }
@@ -759,11 +761,45 @@
             return Date.now() + state.serverOffsetMs >= start;
         }
 
+        function firstNonEmptyText(...values) {
+            for (const value of values) {
+                if (value === null || value === undefined) continue;
+                const text = String(value).trim();
+                if (text) return text;
+            }
+            return '';
+        }
+
+        function isSportsCourse() {
+            return state.selectedType === 'TYKC';
+        }
+
+        function teachingClassName(jxb, fallback) {
+            const className = firstNonEmptyText(
+                jxb?.JXBMC, jxb?.TYXMMC, jxb?.XMMC, jxb?.KCM
+            );
+            return isSportsCourse()
+                ? (className || fallback || '未知体育项目')
+                : (fallback || className || '未知课程');
+        }
+
+        function teachingClassTeacher(jxb) {
+            return firstNonEmptyText(jxb?.SKJS, jxb?.SKJSZC, jxb?.JSXM, '未知教师');
+        }
+
+        function teachingTimePlace(jxb) {
+            const combined = [
+                firstNonEmptyText(jxb?.SKSJ, jxb?.PKSJ),
+                firstNonEmptyText(jxb?.JASMC, jxb?.CDMC, jxb?.SKDD)
+            ].filter(Boolean).join(' · ');
+            return firstNonEmptyText(jxb?.YPSJDD, jxb?.teachingPlace, combined, '未安排');
+        }
+
         function courseJobData(jxb, courseName) {
             return {
                 clazzId: jxb.JXBID || '', clazzType: state.selectedType,
                 secretVal: jxb.secretVal || '', courseName,
-                teacher: jxb.SKJS || '未知教师'
+                teacher: teachingClassTeacher(jxb)
             };
         }
 
@@ -829,12 +865,36 @@
             return isSelected(course) || (course.tcList || []).some(isSelected);
         }
 
+        function renderSportsDetails(jxb, parentCourseName, displayName) {
+            if (!isSportsCourse()) return '';
+            const details = [];
+            const baseCourse = firstNonEmptyText(jxb?.KCM, parentCourseName);
+            const project = firstNonEmptyText(jxb?.TYXMMC, jxb?.XMMC);
+            const audience = firstNonEmptyText(
+                jxb?.SYDX, jxb?.SYDXMC, jxb?.XBXZMC, jxb?.XBMC
+            );
+            const restriction = firstNonEmptyText(
+                jxb?.XKXZSM, jxb?.XKSM, jxb?.XZSM, jxb?.TYBZ, jxb?.BZ
+            );
+            if (baseCourse && baseCourse !== displayName) details.push(['课程', baseCourse]);
+            if (project && project !== displayName) details.push(['项目', project]);
+            if (audience) details.push(['适用对象', audience]);
+            if (restriction) details.push(['选课说明', restriction]);
+            if (!details.length) return '';
+            return `<div class="sports-detail-group">${details.map(([label, value]) =>
+                `<div class="jxb-detail"><span class="jxb-detail-label">${label}：</span>${escapeHtml(value)}</div>`
+            ).join('')}</div>`;
+        }
+
         function renderJxbCard(jxb, courseName) {
+            const displayName = teachingClassName(jxb, courseName);
+            const teacher = teachingClassTeacher(jxb);
+            const timePlace = teachingTimePlace(jxb);
             const selected = isSelected(jxb);
             const full = isCourseFull(jxb);
             const conflict = isCourseConflict(jxb);
             const canWithdraw = isWithdrawAllowed(jxb);
-            const data = encodeURIComponent(JSON.stringify(courseJobData(jxb, courseName)));
+            const data = encodeURIComponent(JSON.stringify(courseJobData(jxb, displayName)));
             const actionLabel = courseStarted() ? '立即提交' : '预定';
             let actionButton;
             if (canWithdraw) {
@@ -855,10 +915,11 @@
                 conflict ? '<span class="badge text-bg-warning text-dark">课程冲突</span>' : ''
             ].filter(Boolean).join('');
             return `<div class="jxb-card ${cardClasses}">
-                <div class="jxb-title"><span>${escapeHtml(courseName || '未知课程')}</span><span class="course-status-badges">${badges}</span></div>
-                <div class="jxb-detail">教师：${escapeHtml(jxb.SKJS || '未知教师')}${jxb.KXH ? ` · 课序号 ${escapeHtml(jxb.KXH)}` : ''}</div>
-                <div class="jxb-detail">时间地点：${escapeHtml(jxb.YPSJDD || jxb.teachingPlace || '未安排')}</div>
+                <div class="jxb-title"><span>${escapeHtml(displayName)}</span><span class="course-status-badges">${badges}</span></div>
+                <div class="jxb-detail">教师：${escapeHtml(teacher)}${jxb.KXH ? ` · 课序号 ${escapeHtml(jxb.KXH)}` : ''}</div>
+                <div class="jxb-detail">时间地点：${escapeHtml(timePlace)}</div>
                 <div class="jxb-detail">已选/容量：${escapeHtml(jxb.YXRS ?? 0)}/${escapeHtml(jxb.KRL ?? jxb.classCapacity ?? 0)}</div>
+                ${renderSportsDetails(jxb, courseName, displayName)}
                 <div class="jxb-footer"><span class="badge text-bg-secondary">${escapeHtml(jxb.JXBID || '-')}</span>
                     ${actionButton}
                 </div>

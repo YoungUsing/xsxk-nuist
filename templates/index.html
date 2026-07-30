@@ -26,9 +26,20 @@
         .course-row.course-row-selected,
         .course-row.course-row-selected:hover { background: #edf8f1; }
         .course-row-selected td:first-child { border-left: 4px solid #198754; }
+        .course-row.course-row-conflict,
+        .course-row.course-row-conflict:hover { background: #fff8e1; }
+        .course-row-conflict td:first-child { border-left: 4px solid #d39e00; }
+        .course-row.course-row-full,
+        .course-row.course-row-full:hover { background: #fff1f2; }
+        .course-row-full td:first-child { border-left: 4px solid #dc3545; }
         .jxb-card { border: 1px solid #dee2e6; border-radius: 6px; padding: 12px; height: 100%; background: #fff; }
         .jxb-card.jxb-card-selected { border-color: #75b798; border-left: 4px solid #198754; background: #f6fbf8; }
+        .jxb-card.jxb-card-conflict { border-color: #d39e00; border-left: 4px solid #d39e00; background: #fffaf0; }
+        .jxb-card.jxb-card-full { border-color: #dc3545; border-left: 4px solid #dc3545; background: #fff5f5; }
+        .jxb-card.jxb-card-full.jxb-card-conflict { box-shadow: inset 0 0 0 1px #d39e00; }
         .jxb-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; margin-bottom: 8px; }
+        .jxb-title > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+        .course-status-badges { display: inline-flex; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
         .jxb-detail { font-size: .86rem; color: #495057; margin-bottom: 3px; }
         .jxb-footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 10px; }
         .plain-card-container { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; padding: 16px; }
@@ -760,6 +771,46 @@
             return String(item?.SFYX ?? '') === '1';
         }
 
+        function firstFiniteNumber(...values) {
+            for (const value of values) {
+                if (value === null || value === undefined || value === '') continue;
+                const parsed = Number(value);
+                if (Number.isFinite(parsed)) return parsed;
+            }
+            return null;
+        }
+
+        function isCourseFull(item) {
+            const selected = firstFiniteNumber(
+                item?.YXRS, item?.numberOfSelected, item?.selectedCount, item?.currentEnrollment
+            );
+            const capacity = firstFiniteNumber(
+                item?.KRL, item?.classCapacity, item?.capacity, item?.maxCapacity
+            );
+            return selected !== null && capacity !== null && capacity > 0 && selected >= capacity;
+        }
+
+        function isPositiveStatus(value) {
+            if (value === true || value === 1) return true;
+            return ['1', 'true', 'yes', '是', '冲突'].includes(String(value ?? '').trim().toLowerCase());
+        }
+
+        function isCourseConflict(item) {
+            const flags = [
+                item?.SFCT, item?.isConflict, item?.timeConflict,
+                item?.hasConflict, item?.courseConflict
+            ];
+            if (flags.some(isPositiveStatus)) return true;
+            const reasons = [
+                item?.BKXYY, item?.BZXKYY, item?.noSelectReason, item?.XKTS,
+                item?.conflictReason, item?.reason, item?.message
+            ];
+            return reasons.some(value => {
+                const text = String(value ?? '').trim();
+                return text.includes('冲突') && !/(无冲突|不冲突|允许冲突|可冲突)/.test(text);
+            });
+        }
+
         function isWithdrawAllowed(item) {
             // 与校方一致：已选且策略允许退即可显示退选，不要求选课已开始
             if (!isSelected(item)) return false;
@@ -780,6 +831,8 @@
 
         function renderJxbCard(jxb, courseName) {
             const selected = isSelected(jxb);
+            const full = isCourseFull(jxb);
+            const conflict = isCourseConflict(jxb);
             const canWithdraw = isWithdrawAllowed(jxb);
             const data = encodeURIComponent(JSON.stringify(courseJobData(jxb, courseName)));
             const actionLabel = courseStarted() ? '立即提交' : '预定';
@@ -791,8 +844,18 @@
             } else {
                 actionButton = `<button class="btn btn-sm ${courseStarted() ? 'btn-primary' : 'btn-warning'} queue-course-btn" type="button" data-job="${data}">${actionLabel}</button>`;
             }
-            return `<div class="jxb-card ${selected ? 'jxb-card-selected' : ''}">
-                <div class="jxb-title"><span>${escapeHtml(courseName || '未知课程')}</span>${selected ? '<span class="badge text-bg-success">已选</span>' : ''}</div>
+            const cardClasses = [
+                selected ? 'jxb-card-selected' : '',
+                full ? 'jxb-card-full' : '',
+                conflict ? 'jxb-card-conflict' : ''
+            ].filter(Boolean).join(' ');
+            const badges = [
+                selected ? '<span class="badge text-bg-success">已选</span>' : '',
+                full ? '<span class="badge text-bg-danger">已满</span>' : '',
+                conflict ? '<span class="badge text-bg-warning text-dark">课程冲突</span>' : ''
+            ].filter(Boolean).join('');
+            return `<div class="jxb-card ${cardClasses}">
+                <div class="jxb-title"><span>${escapeHtml(courseName || '未知课程')}</span><span class="course-status-badges">${badges}</span></div>
                 <div class="jxb-detail">教师：${escapeHtml(jxb.SKJS || '未知教师')}${jxb.KXH ? ` · 课序号 ${escapeHtml(jxb.KXH)}` : ''}</div>
                 <div class="jxb-detail">时间地点：${escapeHtml(jxb.YPSJDD || jxb.teachingPlace || '未安排')}</div>
                 <div class="jxb-detail">已选/容量：${escapeHtml(jxb.YXRS ?? 0)}/${escapeHtml(jxb.KRL ?? jxb.classCapacity ?? 0)}</div>
@@ -887,12 +950,25 @@
                 const selected = isSelectedCourse(course);
                 const expanded = state.expanded.has(key);
                 const classes = course.tcList || [];
+                const statusItems = classes.length ? classes : [course];
+                const fullCount = statusItems.filter(isCourseFull).length;
+                const conflictCount = statusItems.filter(isCourseConflict).length;
+                const rowClasses = [
+                    selected ? 'course-row-selected' : '',
+                    fullCount ? 'course-row-full' : '',
+                    conflictCount ? 'course-row-conflict' : ''
+                ].filter(Boolean).join(' ');
+                const statusBadges = [
+                    selected ? '<span class="badge text-bg-success">已选</span>' : '',
+                    fullCount ? `<span class="badge text-bg-danger">${fullCount} 班已满</span>` : '',
+                    conflictCount ? `<span class="badge text-bg-warning text-dark">${conflictCount} 班冲突</span>` : ''
+                ].filter(Boolean).join(' ');
                 const detail = expanded ? `<tr><td colspan="7" class="bg-body-tertiary p-3"><div class="row g-3">${classes.map(jxb =>
                     `<div class="col-md-6 col-lg-4">${renderJxbCard(jxb, course.KCM || '未知课程')}</div>`
                 ).join('') || '<div class="col-12 text-muted text-center">暂无教学班</div>'}</div></td></tr>` : '';
-                return `<tr class="course-row ${selected ? 'course-row-selected' : ''}" data-course-key="${escapeHtml(key)}">
+                return `<tr class="course-row ${rowClasses}" data-course-key="${escapeHtml(key)}">
                     <td><span class="expand-icon">${expanded ? '▼' : '▶'}</span></td>
-                    <td>${escapeHtml(course.KCH || '-')}</td><td>${escapeHtml(course.KCM || '-')}${selected ? ' <span class="badge text-bg-success">已选</span>' : ''}</td>
+                    <td>${escapeHtml(course.KCH || '-')}</td><td>${escapeHtml(course.KCM || '-')} <span class="course-status-badges">${statusBadges}</span></td>
                     <td>${escapeHtml(course.XF || '-')}</td><td>${escapeHtml(course.KCLB || '-')}</td>
                     <td>${escapeHtml(course.KKDW || '-')}</td><td>${classes.length} 个班</td>
                 </tr>${detail}`;

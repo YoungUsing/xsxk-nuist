@@ -47,7 +47,7 @@ uv run python main.py
 
 ## Token 登录
 
-登录卡片可切换到「Token」模式：粘贴校方 `Authorization` 令牌即可跳过验证码恢复会话（类似 airline233 的 `--skip-login`）。
+登录卡片可切换到「Token」模式：粘贴校方 `Authorization` 令牌即可跳过验证码恢复会话。
 
 - 令牌只存在于当前进程内存，不会写入磁盘
 - 直连时只需 Token

@@ -127,10 +127,10 @@ uv run python -m unittest discover -s tests -v
 
 1. 打开 [Releases](https://github.com/YoungUsing/xsxk-nuist/releases)
 2. 下载对应平台文件并运行
-   - Windows: `xsxk-nuist-v0.1.5-windows-x64.exe`
-   - Windows 浏览器 WebUI: `xsxk-nuist-v0.1.5-windows-x64-webui.exe`
-   - macOS (Apple Silicon): `xsxk-nuist-v0.1.5-macos-arm64`
-   - Linux x64: `xsxk-nuist-v0.1.5-linux-x64`
+   - Windows: `xsxk-nuist-v0.1.6-windows-x64.exe`
+   - Windows 浏览器 WebUI: `xsxk-nuist-v0.1.6-windows-x64-webui.exe`
+   - macOS (Apple Silicon): `xsxk-nuist-v0.1.6-macos-arm64`
+   - Linux x64: `xsxk-nuist-v0.1.6-linux-x64`
 3. 标准 Windows 版在内置 WebView2 窗口中运行，不弹控制台或外部浏览器；若缺少 WebView2，程序会引导安装
 4. 文件名带 `-webui` 的 Windows 版以及 macOS / Linux 版会用默认浏览器打开 `http://127.0.0.1:5000`（可用环境变量 `XSXK_OPEN_BROWSER=0` 关闭）
 
@@ -152,6 +152,6 @@ bash build.sh
 打标签后 GitHub Actions 会自动构建并发布：
 
 ```bash
-git tag v0.1.5
-git push origin v0.1.5
+git tag v0.1.6
+git push origin v0.1.6
 ```

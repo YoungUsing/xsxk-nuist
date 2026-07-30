@@ -42,6 +42,7 @@
         .course-status-badges { display: inline-flex; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
         .jxb-detail { font-size: .86rem; color: #495057; margin-bottom: 3px; }
         .jxb-detail-label { color: #6c757d; }
+        .sports-class-name { color: #212529; font-size: .9rem; font-weight: 600; line-height: 1.35; margin-bottom: 8px; overflow-wrap: anywhere; }
         .sports-detail-group { border-top: 1px solid #e9ecef; margin-top: 8px; padding-top: 7px; }
         .jxb-footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 10px; }
         .plain-card-container { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; padding: 16px; }
@@ -54,6 +55,8 @@
             .queue-controls .queue-actions { grid-column: 1 / -1; }
             .captcha-img { width: 100%; }
             .plain-card-container { grid-template-columns: 1fr; padding: 12px; }
+            #courseTable th:nth-child(n+4),
+            #courseTable .course-row td:nth-child(n+4) { display: none; }
         }
     </style>
 </head>
@@ -775,12 +778,16 @@
         }
 
         function teachingClassName(jxb, fallback) {
-            const className = firstNonEmptyText(
-                jxb?.JXBMC, jxb?.TYXMMC, jxb?.XMMC, jxb?.KCM
+            if (isSportsCourse()) {
+                return firstNonEmptyText(
+                    jxb?.clazzName, jxb?.projectName, jxb?.JXBMC,
+                    jxb?.TYXMMC, jxb?.XMMC, fallback, jxb?.KCM,
+                    '未知体育项目'
+                );
+            }
+            return firstNonEmptyText(
+                fallback, jxb?.JXBMC, jxb?.KCM, '未知课程'
             );
-            return isSportsCourse()
-                ? (className || fallback || '未知体育项目')
-                : (fallback || className || '未知课程');
         }
 
         function teachingClassTeacher(jxb) {
@@ -817,6 +824,22 @@
         }
 
         function isCourseFull(item) {
+            const officialFlag = item?.SFYM;
+            if (officialFlag !== undefined && officialFlag !== null && String(officialFlag).trim()) {
+                return isPositiveStatus(officialFlag);
+            }
+            if (isSportsCourse()) {
+                const gender = String(state.student?.gender ?? '').trim();
+                const genderSelected = gender === '1'
+                    ? firstFiniteNumber(item?.NSXKRS)
+                    : gender === '2' ? firstFiniteNumber(item?.NVSXKRS) : null;
+                const genderCapacity = gender === '1'
+                    ? firstFiniteNumber(item?.NSKRL)
+                    : gender === '2' ? firstFiniteNumber(item?.NVSKRL) : null;
+                if (genderSelected !== null && genderCapacity !== null && genderCapacity > 0) {
+                    return genderSelected >= genderCapacity;
+                }
+            }
             const selected = firstFiniteNumber(
                 item?.YXRS, item?.numberOfSelected, item?.selectedCount, item?.currentEnrollment
             );
@@ -847,6 +870,13 @@
             });
         }
 
+        function teachingClassStatus(item) {
+            if (isSelected(item)) return 'selected';
+            if (isCourseFull(item)) return 'full';
+            if (isCourseConflict(item)) return 'conflict';
+            return '';
+        }
+
         function isWithdrawAllowed(item) {
             // 与校方一致：已选且策略允许退即可显示退选，不要求选课已开始
             if (!isSelected(item)) return false;
@@ -865,34 +895,57 @@
             return isSelected(course) || (course.tcList || []).some(isSelected);
         }
 
-        function renderSportsDetails(jxb, parentCourseName, displayName) {
+        function sportsEnrollment(jxb) {
+            const capacity = firstFiniteNumber(jxb?.KRL, jxb?.classCapacity);
+            const selected = firstFiniteNumber(jxb?.YXRS, jxb?.numberOfSelected);
+            const gender = String(state.student?.gender ?? '').trim();
+            const genderLabel = gender === '1' ? '男' : gender === '2' ? '女' : '';
+            const genderSelected = gender === '1'
+                ? firstFiniteNumber(jxb?.NSXKRS)
+                : gender === '2' ? firstFiniteNumber(jxb?.NVSXKRS) : null;
+            const genderCapacity = gender === '1'
+                ? firstFiniteNumber(jxb?.NSKRL)
+                : gender === '2' ? firstFiniteNumber(jxb?.NVSKRL) : null;
+            const capacityText = capacity === null ? '-' : `${capacity}人`;
+            let selectedText = selected === null ? '-' : `${selected}人`;
+            if (isCourseFull(jxb)) {
+                selectedText = '满员';
+                if (genderLabel && genderCapacity !== null && genderCapacity > 0) {
+                    selectedText += ` · ${genderLabel}生已满`;
+                }
+            } else if (
+                genderLabel && genderSelected !== null
+                && genderCapacity !== null && genderCapacity > 0
+            ) {
+                selectedText += ` · ${genderSelected}/${genderCapacity}(${genderLabel})`;
+            }
+            return { capacityText, selectedText };
+        }
+
+        function renderSportsDetails(jxb, displayName, timePlace) {
             if (!isSportsCourse()) return '';
-            const details = [];
-            const baseCourse = firstNonEmptyText(jxb?.KCM, parentCourseName);
-            const project = firstNonEmptyText(jxb?.TYXMMC, jxb?.XMMC);
-            const audience = firstNonEmptyText(
-                jxb?.SYDX, jxb?.SYDXMC, jxb?.XBXZMC, jxb?.XBMC
-            );
-            const restriction = firstNonEmptyText(
-                jxb?.XKXZSM, jxb?.XKSM, jxb?.XZSM, jxb?.TYBZ, jxb?.BZ
-            );
-            if (baseCourse && baseCourse !== displayName) details.push(['课程', baseCourse]);
-            if (project && project !== displayName) details.push(['项目', project]);
-            if (audience) details.push(['适用对象', audience]);
-            if (restriction) details.push(['选课说明', restriction]);
-            if (!details.length) return '';
-            return `<div class="sports-detail-group">${details.map(([label, value]) =>
-                `<div class="jxb-detail"><span class="jxb-detail-label">${label}：</span>${escapeHtml(value)}</div>`
-            ).join('')}</div>`;
+            const classification = firstNonEmptyText(jxb?.classificationName, '-');
+            const project = firstNonEmptyText(jxb?.projectName, jxb?.TYXMMC, jxb?.XMMC, '-');
+            const enrollment = sportsEnrollment(jxb);
+            const book = String(jxb?.hasBook ?? '') === '1' ? '已订购' : '未订购';
+            return `<div class="sports-class-name">${escapeHtml(displayName)}</div>
+                <div class="jxb-detail">${escapeHtml(timePlace)}</div>
+                <div class="sports-detail-group">
+                    <div class="jxb-detail"><span class="jxb-detail-label">分级类型：</span>${escapeHtml(classification)}</div>
+                    <div class="jxb-detail"><span class="jxb-detail-label">课程项目：</span>${escapeHtml(project)}</div>
+                    <div class="jxb-detail"><span class="jxb-detail-label">课容量：</span>${escapeHtml(enrollment.capacityText)} · <span class="jxb-detail-label">已选：</span>${escapeHtml(enrollment.selectedText)}</div>
+                    <div class="jxb-detail"><span class="jxb-detail-label">订购教材：</span>${escapeHtml(book)}</div>
+                </div>`;
         }
 
         function renderJxbCard(jxb, courseName) {
             const displayName = teachingClassName(jxb, courseName);
             const teacher = teachingClassTeacher(jxb);
             const timePlace = teachingTimePlace(jxb);
-            const selected = isSelected(jxb);
-            const full = isCourseFull(jxb);
-            const conflict = isCourseConflict(jxb);
+            const status = teachingClassStatus(jxb);
+            const selected = status === 'selected';
+            const full = status === 'full';
+            const conflict = status === 'conflict';
             const canWithdraw = isWithdrawAllowed(jxb);
             const data = encodeURIComponent(JSON.stringify(courseJobData(jxb, displayName)));
             const actionLabel = courseStarted() ? '立即提交' : '预定';
@@ -914,12 +967,17 @@
                 full ? '<span class="badge text-bg-danger">已满</span>' : '',
                 conflict ? '<span class="badge text-bg-warning text-dark">课程冲突</span>' : ''
             ].filter(Boolean).join('');
+            const title = isSportsCourse()
+                ? `${jxb.KXH ? `[${jxb.KXH}] ` : ''}${teacher}`
+                : displayName;
+            const details = isSportsCourse()
+                ? renderSportsDetails(jxb, displayName, timePlace)
+                : `<div class="jxb-detail">教师：${escapeHtml(teacher)}${jxb.KXH ? ` · 课序号 ${escapeHtml(jxb.KXH)}` : ''}</div>
+                    <div class="jxb-detail">时间地点：${escapeHtml(timePlace)}</div>
+                    <div class="jxb-detail">已选/容量：${escapeHtml(jxb.YXRS ?? 0)}/${escapeHtml(jxb.KRL ?? jxb.classCapacity ?? 0)}</div>`;
             return `<div class="jxb-card ${cardClasses}">
-                <div class="jxb-title"><span>${escapeHtml(displayName)}</span><span class="course-status-badges">${badges}</span></div>
-                <div class="jxb-detail">教师：${escapeHtml(teacher)}${jxb.KXH ? ` · 课序号 ${escapeHtml(jxb.KXH)}` : ''}</div>
-                <div class="jxb-detail">时间地点：${escapeHtml(timePlace)}</div>
-                <div class="jxb-detail">已选/容量：${escapeHtml(jxb.YXRS ?? 0)}/${escapeHtml(jxb.KRL ?? jxb.classCapacity ?? 0)}</div>
-                ${renderSportsDetails(jxb, courseName, displayName)}
+                <div class="jxb-title"><span>${escapeHtml(title)}</span><span class="course-status-badges">${badges}</span></div>
+                ${details}
                 <div class="jxb-footer"><span class="badge text-bg-secondary">${escapeHtml(jxb.JXBID || '-')}</span>
                     ${actionButton}
                 </div>
@@ -1012,12 +1070,13 @@
                 const expanded = state.expanded.has(key);
                 const classes = course.tcList || [];
                 const statusItems = classes.length ? classes : [course];
-                const fullCount = statusItems.filter(isCourseFull).length;
-                const conflictCount = statusItems.filter(isCourseConflict).length;
+                const statuses = statusItems.map(teachingClassStatus);
+                const fullCount = statuses.filter(status => status === 'full').length;
+                const conflictCount = statuses.filter(status => status === 'conflict').length;
                 const rowClasses = [
                     selected ? 'course-row-selected' : '',
-                    fullCount ? 'course-row-full' : '',
-                    conflictCount ? 'course-row-conflict' : ''
+                    !selected && fullCount ? 'course-row-full' : '',
+                    !selected && !fullCount && conflictCount ? 'course-row-conflict' : ''
                 ].filter(Boolean).join(' ');
                 const statusBadges = [
                     selected ? '<span class="badge text-bg-success">已选</span>' : '',

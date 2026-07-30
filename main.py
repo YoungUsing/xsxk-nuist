@@ -809,7 +809,16 @@ def _clear_auth_context() -> None:
 def _student_view(student: Any) -> dict[str, Any]:
     if not isinstance(student, dict):
         return {}
-    fields = ("XM", "XH", "YXMC", "ZYMC", "schoolClassName", "ZXF", "YXXF")
+    fields = (
+        "XM",
+        "XH",
+        "YXMC",
+        "ZYMC",
+        "schoolClassName",
+        "ZXF",
+        "YXXF",
+        "gender",
+    )
     result = {field: student.get(field) for field in fields}
     batches = []
     for batch in student.get("electiveBatchList") or []:

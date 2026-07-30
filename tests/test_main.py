@@ -49,6 +49,7 @@ class MainTests(unittest.TestCase):
         self.assertEqual(result.status_code, 200)
         self.assertTrue(result.json["success"])
         self.assertEqual(result.json["student"]["XH"], "0001")
+        self.assertEqual(result.json["student"]["gender"], "1")
         token_login.assert_called_once_with("school-token")
         password_login.assert_not_called()
         status = self.client.get("/api/status")

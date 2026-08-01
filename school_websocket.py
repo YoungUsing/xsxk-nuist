@@ -1,3 +1,11 @@
+"""School WebSocket integration.
+
+Portions derived from airline233/Nuist-xsxk.
+Copyright 2025-2026 airline233. Licensed under Apache-2.0.
+Modified in 2026 by YoungUsing for lifecycle management, transport switching,
+message parsing, callbacks, and tests. See LICENSES/Apache-2.0.txt and
+THIRD_PARTY_NOTICES.md.
+"""
 from __future__ import annotations
 
 import json

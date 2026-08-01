@@ -15,6 +15,9 @@ datas = [
     (str(project / "templates"), "templates"),
     (str(project / "assets"), "assets"),
     (str(project / ".env.example"), "."),
+    (str(project / "LICENSE"), "."),
+    (str(project / "LICENSES"), "LICENSES"),
+    (str(project / "THIRD_PARTY_NOTICES.md"), "."),
 ]
 datas += ddddocr_datas
 datas += onnx_datas

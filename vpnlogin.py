@@ -1,6 +1,12 @@
-"""NUIST WebVPN SSO client (adapted from airline233/nuist-xsxk).
+"""NUIST WebVPN SSO client.
 
-Apache-2.0 compatible adaptation of the original VPN login flow:
+Portions derived from airline233/Nuist-xsxk.
+Copyright 2025-2026 airline233. Licensed under Apache-2.0.
+Modified in 2026 by YoungUsing for this project's transport abstraction,
+typing, error handling, and packaging. See LICENSES/Apache-2.0.txt and
+THIRD_PARTY_NOTICES.md.
+
+Adapted VPN login flow:
 1) GET /enlink/sso/login and extract indexConfig.key
 2) POST /enlink/sso/login/submit with AES-128-CBC password
 """

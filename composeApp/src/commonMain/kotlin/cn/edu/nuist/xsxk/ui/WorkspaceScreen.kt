@@ -18,9 +18,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.BatteryAlert
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.FormatListBulleted
@@ -33,6 +38,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -67,6 +73,9 @@ import cn.edu.nuist.xsxk.domain.model.CourseClass
 import cn.edu.nuist.xsxk.domain.model.JobStatus
 import cn.edu.nuist.xsxk.domain.model.QueueJob
 import cn.edu.nuist.xsxk.domain.model.TeachingClassType
+import cn.edu.nuist.xsxk.platform.BackgroundCapability
+import cn.edu.nuist.xsxk.platform.BackgroundCapabilityStatus
+import cn.edu.nuist.xsxk.platform.rememberBackgroundDiagnostics
 
 private data class NavigationDestination(
     val section: AppSection,
@@ -464,6 +473,7 @@ private fun SelectedScreen(state: AppUiState, viewModel: AppViewModel) {
 @Composable
 private fun SettingsScreen(state: AppUiState, viewModel: AppViewModel) {
     val session = state.session ?: return
+    val backgroundDiagnostics = rememberBackgroundDiagnostics()
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -491,6 +501,32 @@ private fun SettingsScreen(state: AppUiState, viewModel: AppViewModel) {
                 title = "业务服务",
                 value = "设备本地",
             )
+        }
+        if (backgroundDiagnostics != null) {
+            item {
+                Spacer(Modifier.height(20.dp))
+                Text("后台运行", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                DiagnosticSettingRow(
+                    icon = Icons.Default.Alarm,
+                    title = "精确闹钟",
+                    capability = backgroundDiagnostics.snapshot.exactAlarm,
+                    onOpenSettings = backgroundDiagnostics.openExactAlarmSettings,
+                )
+                DiagnosticSettingRow(
+                    icon = Icons.Default.BatteryAlert,
+                    title = "电池优化",
+                    capability = backgroundDiagnostics.snapshot.batteryOptimization,
+                    onOpenSettings = backgroundDiagnostics.openBatteryOptimizationSettings,
+                )
+                DiagnosticSettingRow(
+                    icon = Icons.Default.Block,
+                    title = "后台限制",
+                    capability = backgroundDiagnostics.snapshot.backgroundExecution,
+                    onOpenSettings = backgroundDiagnostics.openApplicationSettings,
+                )
+            }
+        }
+        item {
             Spacer(Modifier.height(20.dp))
             Button(onClick = viewModel::logout, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Default.Logout, contentDescription = null)
@@ -499,6 +535,43 @@ private fun SettingsScreen(state: AppUiState, viewModel: AppViewModel) {
             }
         }
     }
+}
+
+@Composable
+private fun DiagnosticSettingRow(
+    icon: ImageVector,
+    title: String,
+    capability: BackgroundCapability,
+    onOpenSettings: () -> Unit,
+) {
+    val (statusIcon, statusTint) = when (capability.status) {
+        BackgroundCapabilityStatus.READY -> Icons.Default.CheckCircle to MaterialTheme.colorScheme.primary
+        BackgroundCapabilityStatus.LIMITED -> Icons.Default.Warning to MaterialTheme.colorScheme.tertiary
+        BackgroundCapabilityStatus.BLOCKED -> Icons.Default.Block to MaterialTheme.colorScheme.error
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 72.dp)
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+        Spacer(Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                capability.detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Icon(statusIcon, contentDescription = null, tint = statusTint)
+        IconButton(onClick = onOpenSettings) {
+            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "打开$title 设置")
+        }
+    }
+    HorizontalDivider()
 }
 
 @Composable

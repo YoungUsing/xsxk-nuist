@@ -29,6 +29,7 @@
 - Android 接入 Foreground Service、队列通知、AlarmManager 唤醒和最后阶段限时 WakeLock
 - Android 增加通知权限请求、精确闹钟降级策略和本地数据备份排除规则
 - Windows 接入系统托盘、活动任务关闭确认、隐藏后后台执行和队列终态通知
+- Android 设置页增加精确闹钟、电池优化和后台限制诊断及系统设置入口
 
 ## 已验证
 
@@ -40,7 +41,7 @@ uv run python -m unittest discover -s tests -v
 ```
 
 - Python：142 个测试通过
-- Kotlin Desktop：19 个测试通过
+- Kotlin Desktop：22 个测试通过
 - SQLDelight + Windows DPAPI 加密快照往返测试通过
 - Compose Desktop 登录页已在宽窗口和 430 px 紧凑窗口中实际渲染检查
 - Compose Desktop 已在 Windows 完成托盘版冷启动和进程运行检查
@@ -51,12 +52,11 @@ uv run python -m unittest discover -s tests -v
 
 ## 下一步
 
-1. 增加 Android 精确闹钟、电池优化和后台限制诊断 UI。
-2. 接入 ONNX OCR，并保留当前手动验证码降级路径。
-3. 实现 Android WebView 和 Windows WebView2 的官方页面请求拦截与队列 Bridge。
-4. 增加 SQLDelight schema 迁移和损坏快照诊断 UI。
-5. 在 Android 实体设备完成通知授权、锁屏、进程重启、网络切换和任务恢复测试。
-6. 在 WiX 可用的 Windows 环境复验分发镜像，并用脱敏模拟会话检查活动任务托盘交互。
+1. 接入 ONNX OCR，并保留当前手动验证码降级路径。
+2. 实现 Android WebView 和 Windows WebView2 的官方页面请求拦截与队列 Bridge。
+3. 增加 SQLDelight schema 迁移和损坏快照诊断 UI。
+4. 在 Android 实体设备完成通知授权、锁屏、进程重启、网络切换和任务恢复测试。
+5. 在 WiX 可用的 Windows 环境复验分发镜像，并用脱敏模拟会话检查活动任务托盘交互。
 
 ## Android 环境
 

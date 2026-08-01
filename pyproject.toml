@@ -28,14 +28,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 only-include = [
-    "main.py",
-    "captcha.py",
-    "logging_config.py",
-    "nuist_xsxk_api.py",
-    "queue_manager.py",
-    "vpnlogin.py",
-    "school_websocket.py",
-    "templates",
+    "legacy_app",
     "scripts",
     "LICENSE",
     "LICENSES",
@@ -44,14 +37,9 @@ only-include = [
 
 [tool.hatch.build.targets.sdist]
 include = [
-    "main.py",
-    "captcha.py",
-    "logging_config.py",
-    "nuist_xsxk_api.py",
-    "queue_manager.py",
-    "vpnlogin.py",
-    "school_websocket.py",
-    "templates",
+    "legacy_app",
+    "examples",
+    "packaging",
     "scripts",
     "tests",
     "pyproject.toml",

@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any, Callable, Optional
 from zoneinfo import ZoneInfo
 
-from nuist_xsxk_api import (
+from legacy_app.nuist_xsxk_api import (
     addClass,
     findClassById,
     getList,

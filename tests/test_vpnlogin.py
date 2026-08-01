@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from vpnlogin import NuistVPNClient
+from legacy_app.vpnlogin import NuistVPNClient
 
 
 class VpnLoginTests(unittest.TestCase):
@@ -13,8 +13,8 @@ class VpnLoginTests(unittest.TestCase):
         cipher = NuistVPNClient._encrypt_password("secret", "1234567890abcdef")
         self.assertTrue(isinstance(cipher, str) and len(cipher) > 10)
 
-    @patch("vpnlogin.requests.Session.post")
-    @patch("vpnlogin.requests.Session.get")
+    @patch("legacy_app.vpnlogin.requests.Session.post")
+    @patch("legacy_app.vpnlogin.requests.Session.get")
     def test_login_and_get_cookies(self, get, post):
         get.return_value = Mock(
             status_code=200,

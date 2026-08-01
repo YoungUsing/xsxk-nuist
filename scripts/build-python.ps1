@@ -1,14 +1,14 @@
 # Build standalone xsxk-nuist for the current platform.
 # Usage:
-#   .\build.ps1
-#   .\build.ps1 -Os windows -Arch x64
+#   .\scripts\build-python.ps1
+#   .\scripts\build-python.ps1 -Os windows -Arch x64
 param(
   [string]$Os = "windows",
   [string]$Arch = "x64",
   [switch]$SkipSync
 )
 $ErrorActionPreference = "Stop"
-$Root = $PSScriptRoot
+$Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
 Write-Host "==> repo: $Root"
@@ -23,7 +23,7 @@ if ($Version -notmatch '^\d+\.\d+\.\d+([._-][0-9A-Za-z.-]+)?$') {
   throw "Invalid project version: $Version"
 }
 Write-Host "==> build Windows desktop application"
-uv run pyinstaller --noconfirm --clean xsxk-nuist-desktop.spec
+uv run pyinstaller --noconfirm --clean packaging/pyinstaller/xsxk-nuist-desktop.spec
 
 New-Item -ItemType Directory -Force -Path (Join-Path $Root "dist/release") | Out-Null
 $desktopSrc = Join-Path $Root "dist/xsxk-nuist.exe"
@@ -37,7 +37,7 @@ $webuiOut = Join-Path $Root "dist/release/xsxk-nuist-v$Version-$Os-$Arch-webui$e
 Copy-Item $desktopSrc $desktopOut -Force
 
 Write-Host "==> build browser WebUI application"
-uv run pyinstaller --noconfirm --clean xsxk-nuist.spec
+uv run pyinstaller --noconfirm --clean packaging/pyinstaller/xsxk-nuist.spec
 $webuiSrc = Join-Path $Root "dist/xsxk-nuist.exe"
 if (-not (Test-Path $webuiSrc)) {
   throw "WebUI build output not found under dist/"

@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
-import main
+from legacy_app import main
 
 
 STUDENT = {

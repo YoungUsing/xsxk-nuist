@@ -71,28 +71,28 @@ jobs:
             extension: .exe
             variant: desktop
             artifact_suffix: ""
-            spec: xsxk-nuist-desktop.spec
+            spec: packaging/pyinstaller/xsxk-nuist-desktop.spec
           - os: windows-latest
             os_tag: windows
             arch_tag: x64
             extension: .exe
             variant: webui
             artifact_suffix: -webui
-            spec: xsxk-nuist.spec
+            spec: packaging/pyinstaller/xsxk-nuist.spec
           - os: macos-latest
             os_tag: macos
             arch_tag: arm64
             extension: ""
             variant: webui
             artifact_suffix: ""
-            spec: xsxk-nuist.spec
+            spec: packaging/pyinstaller/xsxk-nuist.spec
           - os: ubuntu-22.04
             os_tag: linux
             arch_tag: x64
             extension: ""
             variant: webui
             artifact_suffix: ""
-            spec: xsxk-nuist.spec
+            spec: packaging/pyinstaller/xsxk-nuist.spec
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:

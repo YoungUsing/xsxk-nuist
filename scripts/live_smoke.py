@@ -8,8 +8,8 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from captcha import solve_captcha  # noqa: E402
-from nuist_xsxk_api import (  # noqa: E402
+from legacy_app.captcha import solve_captcha  # noqa: E402
+from legacy_app.nuist_xsxk_api import (  # noqa: E402
     addClass,
     getCaptcha,
     getList,

@@ -12,9 +12,9 @@ from typing import Any, Optional
 
 from flask import Flask, Response, jsonify, render_template, request, session
 
-from captcha import solve_captcha
-from logging_config import redact, setup_logging, should_log_access
-from nuist_xsxk_api import (
+from legacy_app.captcha import solve_captcha
+from legacy_app.logging_config import redact, setup_logging, should_log_access
+from legacy_app.nuist_xsxk_api import (
     SUPPORTED_TEACHING_CLASS_TYPES,
     XsxkTransport,
     addClass,
@@ -28,8 +28,8 @@ from nuist_xsxk_api import (
     reset_transport,
     use_transport,
 )
-from queue_manager import QueueManager
-from school_websocket import SchoolWebSocketClient
+from legacy_app.queue_manager import QueueManager
+from legacy_app.school_websocket import SchoolWebSocketClient
 
 
 def _app_root() -> Path:

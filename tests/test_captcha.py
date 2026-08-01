@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
-import captcha
+from legacy_app import captcha
 
 
 class CaptchaTests(unittest.TestCase):

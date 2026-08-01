@@ -4,8 +4,8 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.request import urlopen
 
-import desktop
-from main import app
+from legacy_app import desktop
+from legacy_app.main import app
 
 
 class LocalServerTests(unittest.TestCase):

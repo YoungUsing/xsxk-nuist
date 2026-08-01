@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Build standalone xsxk-nuist for the current platform.
 # Usage:
-#   bash build.sh
-#   bash build.sh linux x64
+#   bash scripts/build-python.sh
+#   bash scripts/build-python.sh linux x64
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 OS_NAME="${1:-}"
@@ -37,8 +37,8 @@ if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([._-][0-9A-Za-z.-]+)?$ ]]; then
   echo "Invalid project version: $VERSION" >&2
   exit 1
 fi
-echo "==> pyinstaller xsxk-nuist.spec"
-uv run pyinstaller --noconfirm --clean xsxk-nuist.spec
+echo "==> pyinstaller packaging/pyinstaller/xsxk-nuist.spec"
+uv run pyinstaller --noconfirm --clean packaging/pyinstaller/xsxk-nuist.spec
 
 mkdir -p dist/release
 SRC="dist/xsxk-nuist${EXT}"

@@ -15,8 +15,8 @@ from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import urlopen
 
-from logging_config import setup_logging
-from main import app, queue_manager, shutdown_app_runtime
+from legacy_app.logging_config import setup_logging
+from legacy_app.main import app, queue_manager, shutdown_app_runtime
 
 
 APP_NAME = "南信大选课助手"

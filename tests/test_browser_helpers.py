@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import patch
 
-import main
+from legacy_app import main
 
 
 class BrowserHelperTests(unittest.TestCase):

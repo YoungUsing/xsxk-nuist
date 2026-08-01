@@ -2,8 +2,8 @@ import json
 import unittest
 from unittest.mock import Mock
 
-from nuist_xsxk_api import XsxkTransport
-from school_websocket import SchoolWebSocketClient, extract_clazz_id
+from legacy_app.nuist_xsxk_api import XsxkTransport
+from legacy_app.school_websocket import SchoolWebSocketClient, extract_clazz_id
 
 
 class SchoolWebSocketTests(unittest.TestCase):

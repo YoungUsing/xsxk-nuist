@@ -17,7 +17,7 @@ from urllib.parse import quote
 
 import websocket
 
-from vpnlogin import DEFAULT_WEBVPN_PREFIX
+from legacy_app.vpnlogin import DEFAULT_WEBVPN_PREFIX
 
 
 DIRECT_WS_BASE = "wss://xsxk.nuist.edu.cn/xsxk"

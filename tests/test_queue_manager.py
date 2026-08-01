@@ -2,7 +2,7 @@ import threading
 import time
 import unittest
 
-from queue_manager import QueueManager, ServerClock
+from legacy_app.queue_manager import QueueManager, ServerClock
 
 
 class FakeClock:

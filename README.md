@@ -6,7 +6,7 @@
 
 ```powershell
 uv sync --frozen
-uv run python main.py
+uv run python -m legacy_app.main
 ```
 
 默认由 Waitress WSGI 服务器监听 `http://127.0.0.1:5000`。可通过 `FLASK_HOST`、`FLASK_PORT` 和 `WAITRESS_THREADS` 调整监听地址、端口和线程数。长期运行前建议设置随机且稳定的 `XSXK_SECRET_KEY`。
@@ -16,7 +16,7 @@ uv run python main.py
 启动后默认输出到终端：
 
 ```powershell
-uv run python main.py
+uv run python -m legacy_app.main
 ```
 
 常用环境变量：
@@ -33,7 +33,7 @@ uv run python main.py
 $env:XSXK_LOG_LEVEL="INFO"
 $env:XSXK_LOG_FILE="logs/mock-select.log"
 New-Item -ItemType Directory -Force logs | Out-Null
-uv run python main.py
+uv run python -m legacy_app.main
 ```
 
 日志会记录：启动参数、登录/Token 登录、选课/退选结果、队列创建与提交、任务终态。令牌只打印前后各 4 位，不会输出密码或完整 token。轮询类 GET（`/api/queue`、`/api/status`、`/api/server_time`）在 2xx 时默认不写访问日志，避免刷屏。
@@ -104,8 +104,8 @@ uv run python main.py
 WebVPN 登录与传输流程，以及校方 WebSocket 的连接地址、Cookie 鉴权、心跳、重连和选课结果处理，
 均参考其实现并在此基础上进行了重构与适配。
 
-相关派生实现主要位于 [`vpnlogin.py`](vpnlogin.py) 和
-[`school_websocket.py`](school_websocket.py)。原始工作版权归 airline233 所有，并依据
+相关派生实现主要位于 [`vpnlogin.py`](legacy_app/vpnlogin.py) 和
+[`school_websocket.py`](legacy_app/school_websocket.py)。原始工作版权归 airline233 所有，并依据
 [Apache License 2.0](LICENSES/Apache-2.0.txt) 使用；具体来源、修改范围和版权声明见
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。本项目其余原创代码依据根目录的
 [MIT License](LICENSE) 发布。第三方依赖仍分别适用其各自的许可证。
@@ -150,15 +150,15 @@ uv run python -m unittest discover -s tests -v
 
 ```powershell
 # Windows（仓库根目录）
-.\build.ps1
+.\scripts\build-python.ps1
 ```
 
 Windows 构建使用 `desktop` 可选依赖，同时生成内置窗口版和浏览器 WebUI 版。开发时仍可运行
-`uv run python main.py` 使用浏览器模式；两种模式共享同一套页面和 API。
+`uv run python -m legacy_app.main` 使用浏览器模式；两种模式共享同一套页面和 API。
 
 ```bash
 # macOS / Linux（仓库根目录）
-bash build.sh
+bash scripts/build-python.sh
 ```
 
 打标签后 GitHub Actions 会自动构建并发布：
@@ -167,6 +167,18 @@ bash build.sh
 git tag v0.1.6
 git push origin v0.1.6
 ```
+
+## 仓库结构
+
+- `composeApp/`：Kotlin Multiplatform 与 Compose 应用源码
+- `legacy_app/`：迁移期间保留的 Python 应用、模板和静态资源
+- `examples/python_api/`：Python API 调用示例
+- `packaging/pyinstaller/`：旧 Python 应用的 PyInstaller 配置
+- `scripts/`：构建、联调和诊断脚本
+- `tests/`：Python 行为基线与回归测试
+- `docs/`：跨平台重构方案和进度记录
+
+仓库根目录只保留 Gradle、Python 项目元数据、许可证和通用入口文档。
 
 ## 跨平台重构
 

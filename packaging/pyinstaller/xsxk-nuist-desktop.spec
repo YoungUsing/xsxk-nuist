@@ -5,8 +5,8 @@ import sys
 from PyInstaller.utils.hooks import collect_all, collect_data_files
 
 block_cipher = None
-project = Path(SPECPATH)
-icon_file = project / "assets" / "app-icon.ico"
+project = Path(SPECPATH).parents[1]
+icon_file = project / "legacy_app" / "assets" / "app-icon.ico"
 
 ddddocr_datas, ddddocr_binaries, ddddocr_hidden = collect_all("ddddocr")
 onnx_datas, onnx_binaries, onnx_hidden = collect_all("onnxruntime")
@@ -15,8 +15,8 @@ pythonnet_datas, pythonnet_binaries, pythonnet_hidden = collect_all("pythonnet")
 clr_datas, clr_binaries, clr_hidden = collect_all("clr_loader")
 
 datas = [
-    (str(project / "templates"), "templates"),
-    (str(project / "assets"), "assets"),
+    (str(project / "legacy_app" / "templates"), "templates"),
+    (str(project / "legacy_app" / "assets"), "assets"),
     (str(project / ".env.example"), "."),
     (str(project / "LICENSE"), "."),
     (str(project / "LICENSES"), "LICENSES"),
@@ -32,13 +32,13 @@ binaries += pythonnet_binaries + clr_binaries
 hiddenimports = sorted(
     set(
         [
-            "captcha",
-            "desktop",
-            "logging_config",
-            "nuist_xsxk_api",
-            "queue_manager",
-            "school_websocket",
-            "vpnlogin",
+            "legacy_app.captcha",
+            "legacy_app.desktop",
+            "legacy_app.logging_config",
+            "legacy_app.nuist_xsxk_api",
+            "legacy_app.queue_manager",
+            "legacy_app.school_websocket",
+            "legacy_app.vpnlogin",
             "waitress",
             "flask",
             "requests",
@@ -65,7 +65,7 @@ hiddenimports = sorted(
 )
 
 a = Analysis(
-    [str(project / "desktop.py")],
+    [str(project / "legacy_app" / "desktop.py")],
     pathex=[str(project)],
     binaries=binaries,
     datas=datas,

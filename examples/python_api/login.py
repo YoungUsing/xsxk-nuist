@@ -3,9 +3,9 @@ import sys
 import os
 
 # 添加项目根目录到 Python 路径
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-import nuist_xsxk_api
+from legacy_app import nuist_xsxk_api
 def main():
     # 示例数据 - 实际使用时需要替换为真实数据
     loginname = ""  # 学号

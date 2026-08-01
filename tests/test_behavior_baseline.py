@@ -11,15 +11,15 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import nuist_xsxk_api as api
-from queue_manager import (
+from legacy_app import nuist_xsxk_api as api
+from legacy_app.queue_manager import (
     ACTIVE_STATES,
     ALTERNATIVE_FAILURE_STATES,
     CANCELABLE_STATES,
     TERMINAL_STATES,
     QueueManager,
 )
-from vpnlogin import NuistVPNClient
+from legacy_app.vpnlogin import NuistVPNClient
 
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -75,14 +75,14 @@ class BehaviorBaselineContractTests(unittest.TestCase):
 
 
 class FixtureDrivenApiTests(unittest.TestCase):
-    @patch("nuist_xsxk_api.requests.Session.request")
+    @patch("legacy_app.nuist_xsxk_api.requests.Session.request")
     def test_server_time_from_fixture(self, request):
         body = load_json("http/web_now_success.json")
         request.return_value = mock_response(body=body)
         self.assertEqual(api.getSRVTime(), (1_754_035_200_000, 128))
         self.assertEqual(request.call_args.kwargs["timeout"], api.TIME_SYNC_TIMEOUT)
 
-    @patch("nuist_xsxk_api.requests.Session.request")
+    @patch("legacy_app.nuist_xsxk_api.requests.Session.request")
     def test_captcha_from_fixture(self, request):
         body = load_json("http/captcha_success.json")
         request.return_value = mock_response(body=body)
@@ -92,7 +92,7 @@ class FixtureDrivenApiTests(unittest.TestCase):
 
     def test_aes_key_from_profile_fixture(self):
         html = load_text("html/profile_index.html")
-        with patch("nuist_xsxk_api.requests.Session.request") as request:
+        with patch("legacy_app.nuist_xsxk_api.requests.Session.request") as request:
             request.return_value = mock_response(text=html, content_type="text/html")
             self.assertEqual(api.get_aes_key(), "1234567890abcdef")
 
@@ -100,7 +100,7 @@ class FixtureDrivenApiTests(unittest.TestCase):
         html = load_text("html/profile_index.html")
         self.assertEqual(api._parse_profile_batch_id(html), "202401")
 
-    @patch("nuist_xsxk_api.requests.Session.request")
+    @patch("legacy_app.nuist_xsxk_api.requests.Session.request")
     def test_login_success_fixture_shape(self, request):
         login_body = load_json("http/login_success.json")
         request.return_value = mock_response(body=login_body)
@@ -110,7 +110,7 @@ class FixtureDrivenApiTests(unittest.TestCase):
         self.assertEqual(result["student"]["XH"], "20240001")
         self.assertEqual(result["student"]["electiveBatchList"][0]["code"], "202401")
 
-    @patch("nuist_xsxk_api.requests.Session.request")
+    @patch("legacy_app.nuist_xsxk_api.requests.Session.request")
     def test_login_with_token_uses_user_fixture(self, request):
         profile = load_text("html/profile_index.html")
         user_body = load_json("http/user_success.json")
@@ -122,7 +122,7 @@ class FixtureDrivenApiTests(unittest.TestCase):
         self.assertEqual(result["token"], "REDACTED_TOKEN")
         self.assertEqual(result["student"]["XH"], "20240001")
 
-    @patch("nuist_xsxk_api.requests.Session.request")
+    @patch("legacy_app.nuist_xsxk_api.requests.Session.request")
     def test_course_list_fixture(self, request):
         body = load_json("http/course_list_page1.json")
         request.return_value = mock_response(body=body)
@@ -132,7 +132,7 @@ class FixtureDrivenApiTests(unittest.TestCase):
         self.assertEqual(rows[0]["JXBID"], "clazz-001")
         self.assertEqual(rows[0]["secretVal"], "REDACTED_SECRET_A")
 
-    @patch("nuist_xsxk_api.requests.Session.request")
+    @patch("legacy_app.nuist_xsxk_api.requests.Session.request")
     def test_teaching_class_types_from_html_fixture(self, request):
         html = load_text("html/grablessons_batch.html")
         request.return_value = mock_response(text=html, content_type="text/html")
@@ -142,7 +142,7 @@ class FixtureDrivenApiTests(unittest.TestCase):
             ["TJKC", "XGKC", "FAWKC"],
         )
 
-    @patch("nuist_xsxk_api.requests.Session.request")
+    @patch("legacy_app.nuist_xsxk_api.requests.Session.request")
     def test_selected_classes_fixture(self, request):
         body = load_json("http/selected_classes_success.json")
         request.return_value = mock_response(body=body)

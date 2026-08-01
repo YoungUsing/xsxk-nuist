@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from nuist_xsxk_api import XsxkTransport, getSRVTime, reset_transport, use_transport  # noqa: E402
+from legacy_app.nuist_xsxk_api import XsxkTransport, getSRVTime, reset_transport, use_transport  # noqa: E402
 
 
 def timed(label, fn):

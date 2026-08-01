@@ -9,7 +9,7 @@ import requests
 from Crypto.Cipher import AES
 from Crypto.Util.Padding import pad
 
-from vpnlogin import DEFAULT_WEBVPN_PREFIX, NuistVPNClient
+from legacy_app.vpnlogin import DEFAULT_WEBVPN_PREFIX, NuistVPNClient
 
 
 DIRECT_BASE_URL = "https://xsxk.nuist.edu.cn/xsxk"

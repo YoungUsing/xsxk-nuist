@@ -2,8 +2,8 @@ import logging
 import unittest
 from unittest.mock import patch
 
-import main
-from logging_config import redact, should_log_access, setup_logging
+from legacy_app import main
+from legacy_app.logging_config import redact, should_log_access, setup_logging
 
 
 class LoggingConfigTests(unittest.TestCase):

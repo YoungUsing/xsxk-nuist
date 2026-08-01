@@ -75,6 +75,7 @@ import cn.edu.nuist.xsxk.domain.model.QueueJob
 import cn.edu.nuist.xsxk.domain.model.TeachingClassType
 import cn.edu.nuist.xsxk.platform.BackgroundCapability
 import cn.edu.nuist.xsxk.platform.BackgroundCapabilityStatus
+import cn.edu.nuist.xsxk.platform.rememberOfficialPageLauncher
 import cn.edu.nuist.xsxk.platform.rememberBackgroundDiagnostics
 
 private data class NavigationDestination(
@@ -474,6 +475,7 @@ private fun SelectedScreen(state: AppUiState, viewModel: AppViewModel) {
 private fun SettingsScreen(state: AppUiState, viewModel: AppViewModel) {
     val session = state.session ?: return
     val backgroundDiagnostics = rememberBackgroundDiagnostics()
+    val officialPageLauncher = rememberOfficialPageLauncher(viewModel::addToQueue)
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -524,6 +526,16 @@ private fun SettingsScreen(state: AppUiState, viewModel: AppViewModel) {
                 title = "业务服务",
                 value = "设备本地",
             )
+            if (officialPageLauncher != null) {
+                OutlinedButton(
+                    onClick = officialPageLauncher.open,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("打开官方选课页面")
+                }
+            }
         }
         if (backgroundDiagnostics != null) {
             item {

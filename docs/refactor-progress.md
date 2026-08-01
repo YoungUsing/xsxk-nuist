@@ -33,6 +33,7 @@
 - SQLDelight 增加 schema v1 到 v2 迁移验证，并拒绝打开高于当前支持版本的桌面数据库
 - 设置页显示无法读取的任务快照数量，并支持仅清理这些快照
 - 规范 Android 自适应图标资源目录并补齐主题图标配置，清理 Compose 方向图标弃用警告
+- Android 增加隔离的官方选课 WebView：仅允许选课站与指定 WebVPN 路径，禁止外域资源、明文与 SSL 降级；原生队列 Bridge 不暴露 Token，且每次入队均需本地确认
 
 ## 已验证
 
@@ -45,7 +46,7 @@ uv run python -m unittest discover -s tests -v
 ```
 
 - Python：142 个测试通过
-- Kotlin Desktop：25 个测试通过
+- Kotlin Desktop：27 个测试通过
 - SQLDelight schema v1 到 v2 迁移验证通过
 - SQLDelight + Windows DPAPI 加密快照往返测试通过
 - Compose Desktop 登录页已在宽窗口和 430 px 紧凑窗口中实际渲染检查
@@ -57,10 +58,11 @@ uv run python -m unittest discover -s tests -v
 
 ## 下一步
 
-1. 实现 Android WebView 和 Windows WebView2 的官方页面请求拦截与队列 Bridge。
-2. 在 Android 实体设备完成通知授权、锁屏、进程重启、网络切换和任务恢复测试。
-3. 在 WiX 可用的 Windows 环境复验分发镜像，并用脱敏模拟会话检查活动任务托盘交互。
-4. 后续按需研究 ONNX OCR；Android 当前保留验证码图片、刷新和手动输入路径。
+1. 为 Android 官方页面 Bridge 补充与真实官方页面 DOM 的联调，并在脱敏模拟页面复验课程参数传递。
+2. 为 Windows 寻找经过验证的 JVM WebView2 封装后，再实现对应官方页面集成。
+3. 在 Android 实体设备完成通知授权、锁屏、进程重启、网络切换和任务恢复测试。
+4. 在 WiX 可用的 Windows 环境复验分发镜像，并用脱敏模拟会话检查活动任务托盘交互。
+5. 后续按需研究 ONNX OCR；Android 当前保留验证码图片、刷新和手动输入路径。
 
 ## Android 环境
 

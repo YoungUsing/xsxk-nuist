@@ -52,11 +52,11 @@ uv run python -m unittest discover -s tests -v
 
 ## 下一步
 
-1. 接入 ONNX OCR，并保留当前手动验证码降级路径。
-2. 实现 Android WebView 和 Windows WebView2 的官方页面请求拦截与队列 Bridge。
-3. 增加 SQLDelight schema 迁移和损坏快照诊断 UI。
-4. 在 Android 实体设备完成通知授权、锁屏、进程重启、网络切换和任务恢复测试。
-5. 在 WiX 可用的 Windows 环境复验分发镜像，并用脱敏模拟会话检查活动任务托盘交互。
+1. 实现 Android WebView 和 Windows WebView2 的官方页面请求拦截与队列 Bridge。
+2. 增加 SQLDelight schema 迁移和损坏快照诊断 UI。
+3. 在 Android 实体设备完成通知授权、锁屏、进程重启、网络切换和任务恢复测试。
+4. 在 WiX 可用的 Windows 环境复验分发镜像，并用脱敏模拟会话检查活动任务托盘交互。
+5. 按需继续研究 ONNX OCR；Android 当前保留验证码图片、刷新和手动输入路径。
 
 ## Android 环境
 

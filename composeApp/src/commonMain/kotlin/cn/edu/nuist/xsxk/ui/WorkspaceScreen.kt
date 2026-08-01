@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Alarm
@@ -28,8 +30,6 @@ import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.FormatListBulleted
-import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.School
@@ -163,7 +163,7 @@ private fun WorkspaceHeader(state: AppUiState, viewModel: AppViewModel) {
             )
         }
         IconButton(onClick = viewModel::logout) {
-            Icon(Icons.Default.Logout, contentDescription = "退出登录")
+            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "退出登录")
         }
     }
     HorizontalDivider()
@@ -398,7 +398,7 @@ private fun CourseRow(
 @Composable
 private fun QueueScreen(state: AppUiState, viewModel: AppViewModel) {
     if (state.queue.isEmpty()) {
-        EmptyState(Icons.Default.FormatListBulleted, "队列为空")
+        EmptyState(Icons.AutoMirrored.Filled.FormatListBulleted, "队列为空")
         return
     }
     LazyColumn(
@@ -552,7 +552,7 @@ private fun SettingsScreen(state: AppUiState, viewModel: AppViewModel) {
         item {
             Spacer(Modifier.height(20.dp))
             Button(onClick = viewModel::logout, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.Logout, contentDescription = null)
+                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("退出登录")
             }

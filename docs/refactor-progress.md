@@ -32,6 +32,7 @@
 - Android 设置页增加精确闹钟、电池优化和后台限制诊断及系统设置入口
 - SQLDelight 增加 schema v1 到 v2 迁移验证，并拒绝打开高于当前支持版本的桌面数据库
 - 设置页显示无法读取的任务快照数量，并支持仅清理这些快照
+- 规范 Android 自适应图标资源目录并补齐主题图标配置，清理 Compose 方向图标弃用警告
 
 ## 已验证
 
@@ -50,7 +51,7 @@ uv run python -m unittest discover -s tests -v
 - Compose Desktop 登录页已在宽窗口和 430 px 紧凑窗口中实际渲染检查
 - Compose Desktop 已在 Windows 完成托盘版冷启动和进程运行检查
 - Android Debug APK 使用 JDK 17.0.15 和 SDK 35 构建通过
-- Android Lint 为 0 错误；保留锁定 `targetSdk = 35` 和自适应图标资源分层提示
+- Android Lint 为 0 错误；仅保留锁定 `targetSdk = 35` 的版本提示
 - Debug APK 已在 Android 36 x86_64 模拟器安装并完成 Activity 冷启动检查
 - Windows 分发镜像尚未复验：Compose 自动下载 WiX 时被本机 GitHub 证书吊销检查阻断
 

@@ -1,0 +1,1 @@
+{"code":200,"msg":"登录成功","data":{"token":"REDACTED_TOKEN","student":{"XM":"测试学生","XH":"20240001","electiveBatchList":[{"code":"202401","name":"2024-2025-1学期选课","canSelect":"1","beginTime":"2026-09-01 08:00:00","endTime":"2026-09-01 12:00:00"}]}}}

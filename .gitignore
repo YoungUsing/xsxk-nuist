@@ -77,6 +77,21 @@ docs/_build/
 .pybuilder/
 target/
 
+# Kotlin / Gradle / Android
+.gradle/
+.kotlin/
+**/build/
+local.properties
+*.iml
+.idea/
+captures/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+tmp/
+
 # Jupyter Notebook
 .ipynb_checkpoints
 

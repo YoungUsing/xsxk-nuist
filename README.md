@@ -171,4 +171,20 @@ git push origin v0.1.6
 ## 跨平台重构
 
 Windows / Android 本地独立应用的技术选型、架构、迁移步骤与验收标准见
-[跨平台重构方案](docs/refactor-plan.md)。
+[跨平台重构方案](docs/refactor-plan.md)，当前实现和接续步骤见
+[重构进度](docs/refactor-progress.md)。
+
+当前 Compose Desktop 开发版需要 JDK 17：
+
+```powershell
+$env:JAVA_HOME="JDK 17 安装目录"
+.\gradlew.bat :composeApp:run --max-workers=64
+.\gradlew.bat :composeApp:desktopTest --max-workers=64
+```
+
+Android 构建需要安装 Android SDK Platform 35、Build-Tools 35 和 Command-line Tools，并在
+`local.properties` 中设置 `sdk.dir`：
+
+```powershell
+.\gradlew.bat :composeApp:assembleDebug -PenableAndroid=true --max-workers=64
+```

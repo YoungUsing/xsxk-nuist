@@ -1,0 +1,37 @@
+{
+  "active_states": ["waiting", "preparing", "submitting", "retry_wait", "submitted"],
+  "terminal_states": ["selected", "unconfirmed", "needs_confirmation", "auth_expired", "failed", "cancelled"],
+  "cancelable_states": ["waiting", "preparing", "retry_wait"],
+  "alternative_failure_states": ["failed", "cancelled"],
+  "transitions": [
+    {"from": "waiting", "event": "prepare_due", "to": "preparing"},
+    {"from": "preparing", "event": "prepare_ok", "to": "waiting", "notes": "prepared=true"},
+    {"from": "waiting", "event": "submit_due", "to": "submitting"},
+    {"from": "submitting", "event": "submitted", "to": "submitted"},
+    {"from": "submitting", "event": "retryable", "to": "retry_wait"},
+    {"from": "submitting", "event": "auth_expired", "to": "auth_expired"},
+    {"from": "submitting", "event": "code_301", "to": "needs_confirmation"},
+    {"from": "submitting", "event": "fatal", "to": "failed"},
+    {"from": "retry_wait", "event": "retry_due", "to": "submitting"},
+    {"from": "submitted", "event": "confirmed", "to": "selected"},
+    {"from": "submitted", "event": "confirm_timeout_or_auth", "to": "unconfirmed"},
+    {"from": "waiting", "event": "cancel", "to": "cancelled"},
+    {"from": "preparing", "event": "cancel", "to": "cancelled"},
+    {"from": "retry_wait", "event": "cancel", "to": "cancelled"}
+  ],
+  "retryable_messages": ["暂未开始", "系统繁忙", "稍后", "队列拥堵", "请求频繁", "超时"],
+  "auth_messages": ["未登录", "登录失效", "认证失败", "token失效", "token过期"],
+  "supported_teaching_class_types": ["XGKC", "FANKC", "ALLKC", "FAWKC", "TJKC", "CXKC", "TYKC"],
+  "clock": {
+    "freeze_window_ms": 10000,
+    "prepare_lead_ms": 30000,
+    "confirm_window_ms": 30000,
+    "confirm_poll_interval_ms": 1000
+  },
+  "transport": {
+    "direct_base_url": "https://xsxk.nuist.edu.cn/xsxk",
+    "webvpn_query": "enlink-vpn",
+    "request_timeout_s": 10,
+    "time_sync_timeout_s": 2
+  }
+}

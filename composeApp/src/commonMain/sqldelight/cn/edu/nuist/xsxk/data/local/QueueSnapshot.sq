@@ -1,0 +1,20 @@
+CREATE TABLE queueSnapshot (
+    id TEXT NOT NULL PRIMARY KEY,
+    owner TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+selectByOwner:
+SELECT payload
+FROM queueSnapshot
+WHERE owner = ?
+ORDER BY updated_at, id;
+
+upsert:
+INSERT OR REPLACE INTO queueSnapshot(id, owner, payload, updated_at)
+VALUES (?, ?, ?, ?);
+
+deleteByOwner:
+DELETE FROM queueSnapshot
+WHERE owner = ?;

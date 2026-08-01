@@ -1,0 +1,2 @@
+ALTER TABLE queueSnapshot
+ADD COLUMN format_version INTEGER NOT NULL DEFAULT 1;

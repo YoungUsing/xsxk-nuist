@@ -59,6 +59,7 @@ data class AppUiState(
     val courseSearch: String = "",
     val coursesLoading: Boolean = false,
     val queue: List<QueueJob> = emptyList(),
+    val unreadableQueueSnapshotCount: Int = 0,
     val selectedCourses: List<CourseClass> = emptyList(),
     val selectedLoading: Boolean = false,
 )
@@ -255,6 +256,15 @@ class AppViewModel(
         publishQueue(engine, session)
     }
 
+    fun clearUnreadableQueueSnapshots() {
+        val session = mutableState.value.session ?: return
+        runCatching {
+            queueStore.deleteUnreadable(session.primary.student.studentId)
+        }.onSuccess {
+            mutableState.update { state -> state.copy(unreadableQueueSnapshotCount = 0) }
+        }.onFailure(::showError)
+    }
+
     fun refreshSelected() {
         val current = mutableState.value
         val session = current.session ?: return
@@ -295,8 +305,9 @@ class AppViewModel(
                 captchaChallenge = null,
                 loginLoading = false,
                 queue = engine.listJobs(owner),
+                unreadableQueueSnapshotCount = restored.unreadableCount,
                 error = when {
-                    restored.unreadableCount > 0 -> "有 ${restored.unreadableCount} 个任务快照无法解密，已跳过"
+                    restored.unreadableCount > 0 -> "有 ${restored.unreadableCount} 个任务快照无法读取，已跳过"
                     selectedBatch == null -> "当前没有可用批次"
                     else -> null
                 },
@@ -403,7 +414,7 @@ class AppViewModel(
         val owner = session.primary.student.studentId
         val jobs = engine.listJobs(owner)
         queueStore.replaceAll(owner, engine.snapshots(owner))
-        mutableState.update { it.copy(queue = jobs) }
+        mutableState.update { it.copy(queue = jobs, unreadableQueueSnapshotCount = 0) }
     }
 
     private fun parseBatchStart(value: String): Long {

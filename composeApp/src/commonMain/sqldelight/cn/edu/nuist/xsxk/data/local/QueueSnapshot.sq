@@ -2,18 +2,28 @@ CREATE TABLE queueSnapshot (
     id TEXT NOT NULL PRIMARY KEY,
     owner TEXT NOT NULL,
     payload TEXT NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    format_version INTEGER NOT NULL DEFAULT 1
 );
 
 selectByOwner:
-SELECT payload
+SELECT payload, format_version
 FROM queueSnapshot
 WHERE owner = ?
 ORDER BY updated_at, id;
 
 upsert:
-INSERT OR REPLACE INTO queueSnapshot(id, owner, payload, updated_at)
-VALUES (?, ?, ?, ?);
+INSERT OR REPLACE INTO queueSnapshot(id, owner, payload, updated_at, format_version)
+VALUES (?, ?, ?, ?, ?);
+
+selectRecordsByOwner:
+SELECT id, payload, format_version
+FROM queueSnapshot
+WHERE owner = ?;
+
+deleteById:
+DELETE FROM queueSnapshot
+WHERE id = ?;
 
 deleteByOwner:
 DELETE FROM queueSnapshot

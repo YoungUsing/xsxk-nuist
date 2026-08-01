@@ -497,6 +497,29 @@ private fun SettingsScreen(state: AppUiState, viewModel: AppViewModel) {
                 value = "SQLDelight · 加密任务恢复",
             )
             SettingRow(
+                icon = if (state.unreadableQueueSnapshotCount == 0) {
+                    Icons.Default.CheckCircle
+                } else {
+                    Icons.Default.Warning
+                },
+                title = "快照诊断",
+                value = if (state.unreadableQueueSnapshotCount == 0) {
+                    "正常"
+                } else {
+                    "${state.unreadableQueueSnapshotCount} 个无法读取"
+                },
+            )
+            if (state.unreadableQueueSnapshotCount > 0) {
+                OutlinedButton(
+                    onClick = viewModel::clearUnreadableQueueSnapshots,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Cancel, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("清除无法读取快照")
+                }
+            }
+            SettingRow(
                 icon = Icons.Default.CloudOff,
                 title = "业务服务",
                 value = "设备本地",

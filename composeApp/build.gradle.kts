@@ -77,6 +77,8 @@ sqldelight {
     databases {
         create("AppDatabase") {
             packageName.set("cn.edu.nuist.xsxk.data.local")
+            schemaOutputDirectory.set(file("src/commonMain/sqldelight/databases"))
+            verifyMigrations.set(true)
         }
     }
 }

@@ -20,10 +20,10 @@ fun initializeQueueStore(context: Context) {
     applicationContext = context.applicationContext
 }
 
-actual class PlatformSecretProtector {
+actual class PlatformSecretProtector : SecretProtector {
     private val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    actual fun seal(plaintext: String): String {
+    actual override fun seal(plaintext: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
         val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
@@ -34,7 +34,7 @@ actual class PlatformSecretProtector {
         return "$iv.$payload"
     }
 
-    actual fun open(ciphertext: String): String {
+    actual override fun open(ciphertext: String): String {
         val parts = ciphertext.split('.', limit = 2)
         require(parts.size == 2) { "加密任务快照格式无效" }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")

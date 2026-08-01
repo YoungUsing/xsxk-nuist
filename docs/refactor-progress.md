@@ -23,29 +23,31 @@
 - Windows 使用 DPAPI，Android 使用 Keystore 保护任务快照
 - 重启时将提交中的任务恢复为仅确认状态，避免重复提交
 - 实现桌面 Navigation Rail 和紧凑窗口布局，移动端使用底部导航
+- 完成 Android SDK Platform 35、Build-Tools 35 和 Platform-Tools 环境配置
+- 修正 Android 构建工具版本选择，首次生成 Debug APK
 
 ## 已验证
 
 ```powershell
 uv run python -m unittest discover -s tests -v
 .\gradlew.bat :composeApp:desktopTest --offline --max-workers=64
+.\gradlew.bat :composeApp:assembleDebug -PenableAndroid=true --max-workers=8 --no-daemon
 ```
 
 - Python：142 个测试通过
 - Kotlin Desktop：14 个测试通过
 - SQLDelight + Windows DPAPI 加密快照往返测试通过
 - Compose Desktop 登录页已在宽窗口和 430 px 紧凑窗口中实际渲染检查
+- Android Debug APK 使用 JDK 17.0.15 和 SDK 35 构建通过
 
 ## 下一步
 
-1. 安装 Android SDK Platform 35、Build-Tools 35、Platform-Tools 和 Command-line Tools。
-2. 运行 `:composeApp:assembleDebug -PenableAndroid=true`，修正首次 Android 编译问题。
-3. 将队列执行器提升到应用级生命周期，并接入 Android Foreground Service、通知、AlarmManager 和 WakeLock。
-4. 接入 Windows 托盘、关闭行为和后台调度。
-5. 接入 ONNX OCR，并保留当前手动验证码降级路径。
-6. 实现 Android WebView 和 Windows WebView2 的官方页面请求拦截与队列 Bridge。
-7. 增加 SQLDelight schema 迁移和损坏快照诊断 UI。
-8. 完成 Android 锁屏、进程重启、网络切换和任务恢复测试。
+1. 将队列执行器提升到应用级生命周期，并接入 Android Foreground Service、通知、AlarmManager 和 WakeLock。
+2. 接入 Windows 托盘、关闭行为和后台调度。
+3. 接入 ONNX OCR，并保留当前手动验证码降级路径。
+4. 实现 Android WebView 和 Windows WebView2 的官方页面请求拦截与队列 Bridge。
+5. 增加 SQLDelight schema 迁移和损坏快照诊断 UI。
+6. 完成 Android 锁屏、进程重启、网络切换和任务恢复测试。
 
 ## Android 环境
 

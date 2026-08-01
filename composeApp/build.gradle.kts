@@ -85,6 +85,7 @@ if (androidEnabled) {
     extensions.configure<ApplicationExtension> {
         namespace = "cn.edu.nuist.xsxk"
         compileSdk = 35
+        buildToolsVersion = "35.0.0"
 
         defaultConfig {
             applicationId = "cn.edu.nuist.xsxk"

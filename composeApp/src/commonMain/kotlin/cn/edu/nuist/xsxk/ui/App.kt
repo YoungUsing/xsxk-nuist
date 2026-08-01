@@ -8,13 +8,9 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.graphics.Color
-import cn.edu.nuist.xsxk.data.local.createDefaultQueueStore
-import cn.edu.nuist.xsxk.data.repository.createDefaultRepository
 
 private val LightColors = lightColorScheme(
     primary = Color(0xFF176B4B),
@@ -49,11 +45,7 @@ private val DarkColors = darkColorScheme(
 )
 
 @Composable
-fun App() {
-    val scope = rememberCoroutineScope()
-    val repository = remember { createDefaultRepository() }
-    val queueStore = remember { createDefaultQueueStore() }
-    val viewModel = remember(repository, queueStore, scope) { AppViewModel(repository, queueStore, scope) }
+fun App(viewModel: AppViewModel) {
     val state by viewModel.state.collectAsState()
 
     MaterialTheme(

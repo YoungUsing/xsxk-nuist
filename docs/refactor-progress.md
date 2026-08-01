@@ -25,6 +25,9 @@
 - 实现桌面 Navigation Rail 和紧凑窗口布局，移动端使用底部导航
 - 完成 Android SDK Platform 35、Build-Tools 35 和 Platform-Tools 环境配置
 - 修正 Android 构建工具版本选择，首次生成 Debug APK
+- 将共享仓库、队列存储、ViewModel 和执行协程提升到应用级 `AppRuntime`
+- Android 接入 Foreground Service、队列通知、AlarmManager 唤醒和最后阶段限时 WakeLock
+- Android 增加通知权限请求、精确闹钟降级策略和本地数据备份排除规则
 
 ## 已验证
 
@@ -32,22 +35,25 @@
 uv run python -m unittest discover -s tests -v
 .\gradlew.bat :composeApp:desktopTest --offline --max-workers=64
 .\gradlew.bat :composeApp:assembleDebug -PenableAndroid=true --max-workers=8 --no-daemon
+.\gradlew.bat :composeApp:lintDebug -PenableAndroid=true --max-workers=8 --no-daemon
 ```
 
 - Python：142 个测试通过
-- Kotlin Desktop：14 个测试通过
+- Kotlin Desktop：18 个测试通过
 - SQLDelight + Windows DPAPI 加密快照往返测试通过
 - Compose Desktop 登录页已在宽窗口和 430 px 紧凑窗口中实际渲染检查
 - Android Debug APK 使用 JDK 17.0.15 和 SDK 35 构建通过
+- Android Lint 为 0 错误；保留锁定 `targetSdk = 35` 和自适应图标资源分层提示
+- Debug APK 已在 Android 36 x86_64 模拟器安装并完成 Activity 冷启动检查
 
 ## 下一步
 
-1. 将队列执行器提升到应用级生命周期，并接入 Android Foreground Service、通知、AlarmManager 和 WakeLock。
-2. 接入 Windows 托盘、关闭行为和后台调度。
+1. 接入 Windows 托盘、关闭行为和后台调度。
+2. 增加 Android 精确闹钟、电池优化和后台限制诊断 UI。
 3. 接入 ONNX OCR，并保留当前手动验证码降级路径。
 4. 实现 Android WebView 和 Windows WebView2 的官方页面请求拦截与队列 Bridge。
 5. 增加 SQLDelight schema 迁移和损坏快照诊断 UI。
-6. 完成 Android 锁屏、进程重启、网络切换和任务恢复测试。
+6. 在 Android 实体设备完成通知授权、锁屏、进程重启、网络切换和任务恢复测试。
 
 ## Android 环境
 

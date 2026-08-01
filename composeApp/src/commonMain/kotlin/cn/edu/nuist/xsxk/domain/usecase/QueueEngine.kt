@@ -236,6 +236,12 @@ class QueueEngine(
         }
     }
 
+    fun requestCancellationForActiveJobs(): Int = jobs.values
+        .filter { it.public.status in JobStateMachine.active }
+        .map { it.public.id }
+        .toList()
+        .count(::cancel)
+
     suspend fun submit(jobId: String) {
         val job = jobs[jobId] ?: return
         if (job.public.status != JobStatus.SUBMITTING) return

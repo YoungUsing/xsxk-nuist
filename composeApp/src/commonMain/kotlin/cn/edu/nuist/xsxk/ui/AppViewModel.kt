@@ -248,6 +248,13 @@ class AppViewModel(
         publishQueue(engine, session)
     }
 
+    fun cancelActiveQueueJobs() {
+        val session = mutableState.value.session ?: return
+        val engine = queueEngine ?: return
+        engine.requestCancellationForActiveJobs()
+        publishQueue(engine, session)
+    }
+
     fun refreshSelected() {
         val current = mutableState.value
         val session = current.session ?: return

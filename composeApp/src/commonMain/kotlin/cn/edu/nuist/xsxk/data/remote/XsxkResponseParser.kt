@@ -174,7 +174,7 @@ class XsxkResponseParser(
         val root = parseObject(body) ?: error("课程列表响应不是有效 JSON")
         if (root.code() != 200) error(root.message() ?: "课程列表失败")
         val data = root["data"].asObject() ?: JsonObject(emptyMap())
-        val rows = (data["rows"] as? JsonArray).orEmpty().mapNotNull(::parseCourse)
+        val rows = (data["rows"] as? JsonArray).orEmpty().flatMap(::parseCourseRows)
         return CoursePage(
             total = data["total"]?.jsonPrimitive?.intOrNull ?: rows.size,
             pageNumber = data["pageNumber"]?.jsonPrimitive?.intOrNull ?: 1,
@@ -204,7 +204,7 @@ class XsxkResponseParser(
         if (dataJson.isNullOrBlank()) return emptyList()
         val element = runCatching { json.parseToJsonElement(dataJson) }.getOrNull() ?: return emptyList()
         return when (element) {
-            is JsonArray -> element.mapNotNull(::parseCourse)
+            is JsonArray -> element.flatMap(::parseCourseRows)
             is JsonObject -> {
                 val nested = element["data"] ?: element["rows"] ?: element["tcList"]
                 parseSelectedCourses(nested?.toString())
@@ -213,12 +213,22 @@ class XsxkResponseParser(
         }
     }
 
-    private fun parseCourse(element: JsonElement): CourseClass? {
+    private fun parseCourseRows(element: JsonElement): List<CourseClass> {
+        val course = element.asObject() ?: return emptyList()
+        val teachingClasses = course["tcList"] as? JsonArray
+        return if (teachingClasses.isNullOrEmpty()) {
+            listOfNotNull(parseCourse(element))
+        } else {
+            teachingClasses.mapNotNull { teachingClass -> parseCourse(teachingClass, course) }
+        }
+    }
+
+    private fun parseCourse(element: JsonElement, parent: JsonObject? = null): CourseClass? {
         val course = element.asObject() ?: return null
         val clazzId = course["JXBID"]?.jsonPrimitive?.contentOrNull ?: return null
         return CourseClass(
-            courseCode = course["KCH"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            courseName = course["KCM"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            courseCode = course.content("KCH", parent).orEmpty(),
+            courseName = course.content("KCM", parent).orEmpty(),
             clazzId = clazzId,
             teacher = course["SKJS"]?.jsonPrimitive?.contentOrNull
                 ?: course["SKJSZC"]?.jsonPrimitive?.contentOrNull
@@ -240,6 +250,9 @@ class XsxkResponseParser(
             canWithdraw = course.statusValue("SFKT") != false,
         )
     }
+
+    private fun JsonObject.content(key: String, parent: JsonObject?): String? =
+        this[key]?.jsonPrimitive?.contentOrNull ?: parent?.get(key)?.jsonPrimitive?.contentOrNull
 
     private fun JsonObject.statusValue(key: String): Boolean? = this[key]
         ?.jsonPrimitive

@@ -125,6 +125,20 @@ class BehaviorBaselineTest {
         )
         assertEquals("clazz-001", coursePage.rows.single().clazzId)
 
+        val groupedPage = parser.parseCoursePage(
+            """
+            {"code":200,"data":{"total":1,"rows":[{
+              "KCH":"CS102","KCM":"分组课程","tcList":[
+                {"JXBID":"clazz-102-a","SKJS":"教师乙"},
+                {"JXBID":"clazz-102-b","SKJS":"教师丙"}
+              ]
+            }]}}
+            """.trimIndent(),
+        )
+        assertEquals(1, groupedPage.total)
+        assertEquals(listOf("clazz-102-a", "clazz-102-b"), groupedPage.rows.map { it.clazzId })
+        assertTrue(groupedPage.rows.all { it.courseCode == "CS102" && it.courseName == "分组课程" })
+
         val html = """
             <script>
             grablessonsVue.lcParam.currentBatch = {

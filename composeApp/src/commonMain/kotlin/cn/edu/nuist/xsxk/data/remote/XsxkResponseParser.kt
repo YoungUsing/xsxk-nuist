@@ -158,6 +158,7 @@ class XsxkResponseParser(
                 code = code,
                 name = batch["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 canSelect = batch["canSelect"]?.jsonPrimitive?.contentOrNull == "1",
+                tacticCode = batch["tacticCode"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 beginTime = batch["beginTime"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 endTime = batch["endTime"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             )
@@ -224,7 +225,35 @@ class XsxkResponseParser(
             teachingPlace = course["teachingPlace"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             selectedCount = course["numberOfSelected"]?.jsonPrimitive?.intOrNull,
             capacity = course["classCapacity"]?.jsonPrimitive?.intOrNull,
+            isSelected = course.statusValue("SFYX") == true,
+            fullFlag = course.statusValue("SFYM"),
+            isConflict = course.isConflict(),
+            canWithdraw = course.statusValue("SFKT") != false,
         )
+    }
+
+    private fun JsonObject.statusValue(key: String): Boolean? = this[key]
+        ?.jsonPrimitive
+        ?.contentOrNull
+        ?.trim()
+        ?.takeIf(String::isNotEmpty)
+        ?.let { value ->
+            value == "1" || value.equals("true", ignoreCase = true) ||
+                value.equals("yes", ignoreCase = true) || value == "是" || value == "冲突"
+        }
+
+    private fun JsonObject.isConflict(): Boolean {
+        if (listOf("SFCT", "isConflict", "timeConflict", "hasConflict", "courseConflict")
+                .any { statusValue(it) == true }
+        ) {
+            return true
+        }
+        return listOf("BKXYY", "BZXKYY", "noSelectReason", "XKTS", "conflictReason", "reason", "message")
+            .mapNotNull { this[it]?.jsonPrimitive?.contentOrNull }
+            .any { reason ->
+                reason.contains("冲突") &&
+                    !listOf("无冲突", "不冲突", "允许冲突", "可冲突").any(reason::contains)
+            }
     }
 
     private fun findClass(element: JsonElement?, clazzId: String): JsonObject? = when (element) {

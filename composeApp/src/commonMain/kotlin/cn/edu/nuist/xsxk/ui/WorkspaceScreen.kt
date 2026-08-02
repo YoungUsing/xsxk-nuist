@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.School
@@ -159,6 +160,7 @@ private fun WorkspaceBody(
         }
         QueueAddDialog(state, viewModel)
         QueueEditDialog(state, viewModel)
+        WithdrawalDialog(state, viewModel)
     }
 }
 
@@ -257,7 +259,11 @@ private fun CoursesScreen(state: AppUiState, viewModel: AppViewModel) {
             else -> Column(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(modifier = Modifier.weight(1f)) {
                     items(courses, key = CourseClass::clazzId) { course ->
-                        CourseRow(course = course, onAdd = { viewModel.openQueueAdd(course) })
+                        CourseRow(
+                            course = course,
+                            onAdd = { viewModel.openQueueAdd(course) },
+                            onWithdraw = { viewModel.requestWithdrawal(course) },
+                        )
                         HorizontalDivider()
                     }
                 }
@@ -379,6 +385,7 @@ private fun SearchField(value: String, onValueChange: (String) -> Unit) {
 private fun CourseRow(
     course: CourseClass,
     onAdd: () -> Unit,
+    onWithdraw: (() -> Unit)? = null,
     showAdd: Boolean = true,
 ) {
     var expanded by remember(course.clazzId) { mutableStateOf(false) }
@@ -399,9 +406,10 @@ private fun CourseRow(
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (course.isFull) {
+                    val status = course.status
+                    if (status != null) {
                         Spacer(Modifier.width(8.dp))
-                        StatusPill("已满", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
+                        StatusPill(status.label, status.containerColor(), status.contentColor())
                     }
                 }
                 val detail = listOf(course.courseCode, course.teacher, course.teachingPlace)
@@ -422,7 +430,11 @@ private fun CourseRow(
                     )
                 }
             }
-            if (showAdd) {
+            if (course.isSelected && onWithdraw != null && course.canWithdraw) {
+                IconButton(onClick = onWithdraw) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "退选")
+                }
+            } else if (showAdd && !course.isSelected) {
                 IconButton(onClick = onAdd) {
                     Icon(Icons.Default.AddCircleOutline, contentDescription = "加入队列")
                 }
@@ -459,7 +471,33 @@ private fun DetailLine(label: String, value: String) {
 }
 
 private val CourseClass.isFull: Boolean
-    get() = selectedCount != null && capacity != null && capacity > 0 && selectedCount >= capacity
+    get() = fullFlag ?: (selectedCount != null && capacity != null && capacity > 0 && selectedCount >= capacity)
+
+private data class CourseStatus(val label: String, val kind: CourseStatusKind)
+
+private enum class CourseStatusKind { SELECTED, FULL, CONFLICT }
+
+private val CourseClass.status: CourseStatus?
+    get() = when {
+        isSelected -> CourseStatus("已选", CourseStatusKind.SELECTED)
+        isFull -> CourseStatus("已满", CourseStatusKind.FULL)
+        isConflict -> CourseStatus("冲突", CourseStatusKind.CONFLICT)
+        else -> null
+    }
+
+@Composable
+private fun CourseStatus.containerColor() = when (kind) {
+    CourseStatusKind.SELECTED -> MaterialTheme.colorScheme.primaryContainer
+    CourseStatusKind.FULL -> MaterialTheme.colorScheme.errorContainer
+    CourseStatusKind.CONFLICT -> MaterialTheme.colorScheme.tertiaryContainer
+}
+
+@Composable
+private fun CourseStatus.contentColor() = when (kind) {
+    CourseStatusKind.SELECTED -> MaterialTheme.colorScheme.onPrimaryContainer
+    CourseStatusKind.FULL -> MaterialTheme.colorScheme.onErrorContainer
+    CourseStatusKind.CONFLICT -> MaterialTheme.colorScheme.onTertiaryContainer
+}
 
 @Composable
 private fun CoursePaginationFooter(state: AppUiState, viewModel: AppViewModel) {
@@ -1035,6 +1073,35 @@ private fun QueueEditDialog(state: AppUiState, viewModel: AppViewModel) {
         },
         dismissButton = {
             TextButton(onClick = viewModel::dismissQueueEdit, enabled = !state.queueActionLoading) {
+                Text("取消")
+            }
+        },
+    )
+}
+
+@Composable
+private fun WithdrawalDialog(state: AppUiState, viewModel: AppViewModel) {
+    val course = state.pendingWithdrawal ?: return
+    AlertDialog(
+        onDismissRequest = viewModel::dismissWithdrawal,
+        title = { Text("确认退选") },
+        text = {
+            Text(
+                "${course.courseName.ifBlank { course.clazzId }}\n${course.teacher}",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = viewModel::confirmWithdrawal, enabled = !state.withdrawalLoading) {
+                if (state.withdrawalLoading) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text("退选")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = viewModel::dismissWithdrawal, enabled = !state.withdrawalLoading) {
                 Text("取消")
             }
         },

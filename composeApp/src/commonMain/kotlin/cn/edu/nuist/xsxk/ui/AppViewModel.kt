@@ -99,6 +99,8 @@ data class AppUiState(
     val queueAddDraft: QueueDraft? = null,
     val queueEditDraft: QueueEditDraft? = null,
     val queueActionLoading: Boolean = false,
+    val pendingWithdrawal: CourseClass? = null,
+    val withdrawalLoading: Boolean = false,
 )
 
 class AppViewModel(
@@ -304,6 +306,56 @@ class AppViewModel(
                     channel = resolveChannel(current.channel, session),
                 ),
             )
+        }
+    }
+
+    fun requestWithdrawal(course: CourseClass) {
+        val batch = mutableState.value.selectedBatch ?: return
+        if (!course.isSelected || !course.canWithdraw) {
+            mutableState.update { it.copy(error = "该课程当前不可退选") }
+            return
+        }
+        if (!batch.canSelect || (batch.tacticCode.isNotBlank() && batch.tacticCode !in setOf("01", "03"))) {
+            mutableState.update { it.copy(error = "当前批次策略不支持退选") }
+            return
+        }
+        if (course.secretVal.isNullOrBlank()) {
+            mutableState.update { it.copy(error = "课程缺少教学班安全参数，无法退选") }
+            return
+        }
+        mutableState.update { it.copy(pendingWithdrawal = course, error = null) }
+    }
+
+    fun dismissWithdrawal() = mutableState.update {
+        if (it.withdrawalLoading) it else it.copy(pendingWithdrawal = null)
+    }
+
+    fun confirmWithdrawal() {
+        val current = mutableState.value
+        val course = current.pendingWithdrawal ?: return
+        val session = current.session ?: return
+        val batch = current.selectedBatch ?: return
+        val type = current.selectedType ?: return
+        val secretVal = course.secretVal ?: return
+        if (current.withdrawalLoading) return
+        mutableState.update { it.copy(withdrawalLoading = true, error = null) }
+        scope.launch {
+            runCatching {
+                repository.deleteClass(
+                    session = session,
+                    channel = resolveChannel(current.channel, session),
+                    batchId = batch.code,
+                    clazzType = type.teachingClassType,
+                    clazzId = course.clazzId,
+                    secretVal = secretVal,
+                ).also { result -> if (!result.success) error(result.message) }
+            }.onSuccess {
+                mutableState.update { it.copy(pendingWithdrawal = null, withdrawalLoading = false) }
+                loadCoursePage(current.coursePage)
+            }.onFailure { failure ->
+                showError(failure)
+                mutableState.update { it.copy(withdrawalLoading = false) }
+            }
         }
     }
 

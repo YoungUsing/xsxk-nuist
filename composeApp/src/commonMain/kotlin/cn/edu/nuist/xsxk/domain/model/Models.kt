@@ -62,6 +62,7 @@ data class BatchInfo(
     val code: String,
     val name: String = "",
     val canSelect: Boolean = true,
+    val tacticCode: String = "",
     val beginTime: String = "",
     val endTime: String = "",
 )
@@ -96,6 +97,10 @@ data class CourseClass(
     val teachingPlace: String = "",
     val selectedCount: Int? = null,
     val capacity: Int? = null,
+    val isSelected: Boolean = false,
+    val fullFlag: Boolean? = null,
+    val isConflict: Boolean = false,
+    val canWithdraw: Boolean = false,
 )
 
 @Serializable

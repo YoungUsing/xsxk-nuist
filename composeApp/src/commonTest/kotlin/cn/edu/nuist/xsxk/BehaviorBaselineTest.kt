@@ -149,6 +149,23 @@ class BehaviorBaselineTest {
     }
 
     @Test
+    fun courseStatusFieldsMatchPythonBaseline() {
+        val course = parser.parseCoursePage(
+            """
+            {"code":200,"data":{"rows":[{
+              "JXBID":"clazz-selected-1","SFYX":"1","SFYM":"0","SFCT":"1","SFKT":"0",
+              "BKXYY":"与已选课程时间冲突"
+            }]}}
+            """.trimIndent(),
+        ).rows.single()
+
+        assertTrue(course.isSelected)
+        assertEquals(false, course.fullFlag)
+        assertTrue(course.isConflict)
+        assertFalse(course.canWithdraw)
+    }
+
+    @Test
     fun platformCryptoMatchesPythonBaseline() {
         assertEquals(
             "rmA8ZQEXu6eT2FIpXLr4yw==",
@@ -259,6 +276,30 @@ class BehaviorBaselineTest {
         assertTrue(selectionBody.contains("chooseVolunteer=2"))
         assertTrue(selectionBody.contains("testClazzId=clazz-test"))
         assertTrue(selectionBody.contains("needBook=1"))
+    }
+
+    @Test
+    fun apiForwardsWithdrawalContract() = runTest {
+        var requestBody = ""
+        var batchId = ""
+        val api = XsxkApi(FixtureTransport { _, path, headers, body ->
+            assertEquals("/elective/clazz/del", path)
+            requestBody = body.orEmpty()
+            batchId = headers["batchid"].orEmpty()
+            RawHttpResponse(200, """{"code":200,"msg":"退选成功"}""")
+        })
+
+        val result = api.deleteClass(
+            token = "REDACTED_TOKEN",
+            batchId = "202401",
+            clazzType = "XGKC",
+            clazzId = "clazz-selected-1",
+            secretVal = "REDACTED_SECRET",
+        )
+
+        assertTrue(result.submitted)
+        assertEquals("202401", batchId)
+        assertEquals("clazzType=XGKC&clazzId=clazz-selected-1&secretVal=REDACTED_SECRET", requestBody)
     }
 
     @Test

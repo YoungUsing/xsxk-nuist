@@ -172,6 +172,21 @@ class XsxkRepository(
         options = options,
     )
 
+    suspend fun deleteClass(
+        session: ActiveSession,
+        channel: ChannelKind,
+        batchId: String,
+        clazzType: String,
+        clazzId: String,
+        secretVal: String,
+    ): RemoteResult = api(resolveChannel(session, channel)).deleteClass(
+        token = session.token,
+        batchId = batchId,
+        clazzType = clazzType,
+        clazzId = clazzId,
+        secretVal = secretVal,
+    )
+
     suspend fun getSelectedClasses(
         session: ActiveSession,
         batchId: String,

@@ -154,7 +154,7 @@ class BehaviorBaselineTest {
             """
             {"code":200,"data":{"rows":[{
               "JXBID":"clazz-selected-1","SFYX":"1","SFYM":"0","SFCT":"1","SFKT":"0",
-              "BKXYY":"与已选课程时间冲突"
+              "BKXYY":"与已选课程时间冲突","SKJSZC":"教师甲","YPSJDD":"教1-101","YXRS":12,"KRL":40
             }]}}
             """.trimIndent(),
         ).rows.single()
@@ -163,6 +163,10 @@ class BehaviorBaselineTest {
         assertEquals(false, course.fullFlag)
         assertTrue(course.isConflict)
         assertFalse(course.canWithdraw)
+        assertEquals("教师甲", course.teacher)
+        assertEquals("教1-101", course.teachingPlace)
+        assertEquals(12, course.selectedCount)
+        assertEquals(40, course.capacity)
     }
 
     @Test

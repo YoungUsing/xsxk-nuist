@@ -220,11 +220,20 @@ class XsxkResponseParser(
             courseCode = course["KCH"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             courseName = course["KCM"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             clazzId = clazzId,
-            teacher = course["SKJS"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            teacher = course["SKJS"]?.jsonPrimitive?.contentOrNull
+                ?: course["SKJSZC"]?.jsonPrimitive?.contentOrNull
+                ?: "",
             secretVal = course["secretVal"]?.jsonPrimitive?.contentOrNull,
-            teachingPlace = course["teachingPlace"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            selectedCount = course["numberOfSelected"]?.jsonPrimitive?.intOrNull,
-            capacity = course["classCapacity"]?.jsonPrimitive?.intOrNull,
+            teachingPlace = course["YPSJDD"]?.jsonPrimitive?.contentOrNull
+                ?: course["teachingPlace"]?.jsonPrimitive?.contentOrNull
+                ?: course["JASMC"]?.jsonPrimitive?.contentOrNull
+                ?: course["CDMC"]?.jsonPrimitive?.contentOrNull
+                ?: course["SKDD"]?.jsonPrimitive?.contentOrNull
+                ?: "",
+            selectedCount = course["numberOfSelected"]?.jsonPrimitive?.intOrNull
+                ?: course["YXRS"]?.jsonPrimitive?.intOrNull,
+            capacity = course["classCapacity"]?.jsonPrimitive?.intOrNull
+                ?: course["KRL"]?.jsonPrimitive?.intOrNull,
             isSelected = course.statusValue("SFYX") == true,
             fullFlag = course.statusValue("SFYM"),
             isConflict = course.isConflict(),

@@ -13,6 +13,8 @@ import cn.edu.nuist.xsxk.domain.model.JobStatus
 import cn.edu.nuist.xsxk.domain.model.QueueJob
 import cn.edu.nuist.xsxk.domain.model.TeachingClassType
 import cn.edu.nuist.xsxk.domain.usecase.QueueEngine
+import cn.edu.nuist.xsxk.official.OfficialPageQueueBridge
+import cn.edu.nuist.xsxk.official.OfficialPageQueueRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -257,7 +259,6 @@ class AppViewModel(
     }
 
     fun addToQueue(course: CourseClass) {
-        // 官方页面桥等快捷入口：使用默认参数直接入队
         val current = mutableState.value
         val session = current.session ?: return
         val batch = current.selectedBatch ?: return
@@ -274,6 +275,19 @@ class AppViewModel(
                 navigateToQueue = true,
             )
         }.onFailure(::showError)
+    }
+
+    fun addFromOfficialPage(request: OfficialPageQueueRequest) {
+        val current = mutableState.value
+        val batch = current.selectedBatch ?: return
+        val type = current.selectedType ?: return
+        if (!OfficialPageQueueBridge.matchesContext(request, batch.code, type.teachingClassType)) {
+            mutableState.update {
+                it.copy(error = "官方页面课程与当前批次或类别不一致，请切换后重试")
+            }
+            return
+        }
+        addToQueue(OfficialPageQueueBridge.asCourse(request))
     }
 
     fun openQueueAdd(course: CourseClass) {

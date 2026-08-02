@@ -684,7 +684,7 @@ private fun SelectedScreen(state: AppUiState, viewModel: AppViewModel) {
 private fun SettingsScreen(state: AppUiState, viewModel: AppViewModel) {
     val session = state.session ?: return
     val backgroundDiagnostics = rememberBackgroundDiagnostics()
-    val officialPageLauncher = rememberOfficialPageLauncher(viewModel::addToQueue)
+    val officialPageLauncher = rememberOfficialPageLauncher(viewModel::addFromOfficialPage)
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()

@@ -1,7 +1,7 @@
 package cn.edu.nuist.xsxk.platform
 
 import androidx.compose.runtime.Composable
-import cn.edu.nuist.xsxk.domain.model.CourseClass
+import cn.edu.nuist.xsxk.official.OfficialPageQueueRequest
 
 class OfficialPageLauncher internal constructor(
     val open: () -> Unit,
@@ -9,5 +9,5 @@ class OfficialPageLauncher internal constructor(
 
 @Composable
 expect fun rememberOfficialPageLauncher(
-    onQueueCourse: (CourseClass) -> Unit,
+    onQueueRequest: (OfficialPageQueueRequest) -> Unit,
 ): OfficialPageLauncher?

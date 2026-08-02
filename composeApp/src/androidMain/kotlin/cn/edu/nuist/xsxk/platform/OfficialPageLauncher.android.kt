@@ -10,18 +10,18 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
 import cn.edu.nuist.xsxk.official.OfficialPageQueueBridge
 import cn.edu.nuist.xsxk.official.OfficialPageActivity
-import cn.edu.nuist.xsxk.domain.model.CourseClass
+import cn.edu.nuist.xsxk.official.OfficialPageQueueRequest
 
 @Composable
 actual fun rememberOfficialPageLauncher(
-    onQueueCourse: (CourseClass) -> Unit,
+    onQueueRequest: (OfficialPageQueueRequest) -> Unit,
 ): OfficialPageLauncher? {
     val context = LocalContext.current
-    val latestOnQueueCourse by rememberUpdatedState(onQueueCourse)
+    val latestOnQueueRequest by rememberUpdatedState(onQueueRequest)
     val resultLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val payload = result.data?.getStringExtra(OfficialPageActivity.queuePayloadExtra) ?: return@rememberLauncherForActivityResult
         if (result.resultCode == Activity.RESULT_OK) {
-            OfficialPageQueueBridge.decode(payload)?.let { latestOnQueueCourse(OfficialPageQueueBridge.asCourse(it)) }
+            OfficialPageQueueBridge.decode(payload)?.let(latestOnQueueRequest)
         }
     }
     return OfficialPageLauncher {

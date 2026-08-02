@@ -1,11 +1,14 @@
 package cn.edu.nuist.xsxk.official
 
 import cn.edu.nuist.xsxk.domain.model.CourseClass
+import cn.edu.nuist.xsxk.domain.model.BehaviorConstants
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 @Serializable
 data class OfficialPageQueueRequest(
+    val batchId: String,
+    val clazzType: String,
     val clazzId: String,
     val secretVal: String,
     val courseCode: String = "",
@@ -22,6 +25,7 @@ object OfficialPageQueueBridge {
     const val payloadParameter = "payload"
 
     private const val maxPayloadLength = 4_096
+    private val batchIdPattern = Regex("[A-Za-z0-9_-]{1,128}")
     private val clazzIdPattern = Regex("[A-Za-z0-9_-]{1,128}")
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -43,8 +47,16 @@ object OfficialPageQueueBridge {
         capacity = request.capacity,
     )
 
+    fun matchesContext(
+        request: OfficialPageQueueRequest,
+        batchId: String,
+        clazzType: String,
+    ): Boolean = request.batchId == batchId && request.clazzType == clazzType
+
     private fun isValid(request: OfficialPageQueueRequest): Boolean =
-        request.clazzId.matches(clazzIdPattern) &&
+        request.batchId.matches(batchIdPattern) &&
+            request.clazzType in BehaviorConstants.supportedTeachingClassTypes &&
+            request.clazzId.matches(clazzIdPattern) &&
             request.secretVal.isValidText(maxLength = 2_048, required = true) &&
             request.courseCode.isValidText(maxLength = 128) &&
             request.courseName.isValidText(maxLength = 256) &&

@@ -1,5 +1,7 @@
 package cn.edu.nuist.xsxk.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,6 +19,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.Logout
@@ -39,6 +44,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -53,8 +59,12 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -63,13 +73,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cn.edu.nuist.xsxk.domain.model.BatchInfo
 import cn.edu.nuist.xsxk.domain.model.ChannelKind
 import cn.edu.nuist.xsxk.domain.model.CourseClass
+import cn.edu.nuist.xsxk.domain.model.IntervalMode
+import cn.edu.nuist.xsxk.domain.model.JobStateMachine
 import cn.edu.nuist.xsxk.domain.model.JobStatus
 import cn.edu.nuist.xsxk.domain.model.QueueJob
 import cn.edu.nuist.xsxk.domain.model.TeachingClassType
@@ -77,6 +91,11 @@ import cn.edu.nuist.xsxk.platform.BackgroundCapability
 import cn.edu.nuist.xsxk.platform.BackgroundCapabilityStatus
 import cn.edu.nuist.xsxk.platform.rememberOfficialPageLauncher
 import cn.edu.nuist.xsxk.platform.rememberBackgroundDiagnostics
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toInstant
+import kotlinx.datetime.toLocalDateTime
+import kotlin.time.Duration.Companion.milliseconds
 
 private data class NavigationDestination(
     val section: AppSection,
@@ -138,6 +157,8 @@ private fun WorkspaceBody(
                 AppSection.SETTINGS -> SettingsScreen(state, viewModel)
             }
         }
+        QueueAddDialog(state, viewModel)
+        QueueEditDialog(state, viewModel)
     }
 }
 
@@ -231,13 +252,16 @@ private fun CoursesScreen(state: AppUiState, viewModel: AppViewModel) {
         CourseFilters(state, viewModel)
         Spacer(Modifier.height(12.dp))
         when {
-            state.coursesLoading -> LoadingState()
+            state.coursesLoading && courses.isEmpty() -> LoadingState()
             courses.isEmpty() -> EmptyState(Icons.Default.School, "暂无课程")
-            else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(courses, key = CourseClass::clazzId) { course ->
-                    CourseRow(course = course, onAdd = { viewModel.addToQueue(course) })
-                    HorizontalDivider()
+            else -> Column(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(modifier = Modifier.weight(1f)) {
+                    items(courses, key = CourseClass::clazzId) { course ->
+                        CourseRow(course = course, onAdd = { viewModel.openQueueAdd(course) })
+                        HorizontalDivider()
+                    }
                 }
+                CoursePaginationFooter(state, viewModel)
             }
         }
     }
@@ -357,41 +381,109 @@ private fun CourseRow(
     onAdd: () -> Unit,
     showAdd: Boolean = true,
 ) {
+    var expanded by remember(course.clazzId) { mutableStateOf(false) }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 86.dp)
+                .clickable { expanded = !expanded }
+                .padding(vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        course.courseName.ifBlank { course.courseCode.ifBlank { course.clazzId } },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (course.isFull) {
+                        Spacer(Modifier.width(8.dp))
+                        StatusPill("已满", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
+                    }
+                }
+                val detail = listOf(course.courseCode, course.teacher, course.teachingPlace)
+                    .filter(String::isNotBlank)
+                    .joinToString(" · ")
+                if (detail.isNotBlank()) {
+                    Text(
+                        detail,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (course.capacity != null) {
+                    Text(
+                        "${course.selectedCount ?: 0} / ${course.capacity}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
+            }
+            if (showAdd) {
+                IconButton(onClick = onAdd) {
+                    Icon(Icons.Default.AddCircleOutline, contentDescription = "加入队列")
+                }
+            }
+        }
+        AnimatedVisibility(visible = expanded) {
+            CourseDetail(course)
+        }
+    }
+}
+
+@Composable
+private fun CourseDetail(course: CourseClass) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 0.dp, end = 8.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        DetailLine("课程号", course.courseCode)
+        DetailLine("教学班", course.clazzId)
+        DetailLine("上课地点", course.teachingPlace)
+        DetailLine("容量", "${course.selectedCount?.toString() ?: "-"} / ${course.capacity?.toString() ?: "-"}")
+    }
+}
+
+@Composable
+private fun DetailLine(label: String, value: String) {
+    Text(
+        "$label：${value.ifBlank { "-" }}",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+private val CourseClass.isFull: Boolean
+    get() = selectedCount != null && capacity != null && capacity > 0 && selectedCount >= capacity
+
+@Composable
+private fun CoursePaginationFooter(state: AppUiState, viewModel: AppViewModel) {
+    val total = state.courseTotal
+    val page = state.coursePage
+    val size = state.coursePageSize
+    val totalPages = if (total <= 0) 1 else (total + size - 1) / size
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 86.dp)
-            .padding(vertical = 12.dp),
+            .padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                course.courseName.ifBlank { course.courseCode.ifBlank { course.clazzId } },
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Medium,
-            )
-            val detail = listOf(course.courseCode, course.teacher, course.teachingPlace)
-                .filter(String::isNotBlank)
-                .joinToString(" · ")
-            if (detail.isNotBlank()) {
-                Text(
-                    detail,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (course.capacity != null) {
-                Text(
-                    "${course.selectedCount ?: 0} / ${course.capacity}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.secondary,
-                )
-            }
+        TextButton(onClick = viewModel::prevCoursePage, enabled = page > 1) {
+            Text("上一页")
         }
-        if (showAdd) {
-            IconButton(onClick = onAdd) {
-                Icon(Icons.Default.AddCircleOutline, contentDescription = "加入队列")
-            }
+        Text(
+            "第 $page / $totalPages 页 · 共 $total 条",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TextButton(onClick = viewModel::nextCoursePage, enabled = page < totalPages) {
+            Text("下一页")
         }
     }
 }
@@ -408,38 +500,155 @@ private fun QueueScreen(state: AppUiState, viewModel: AppViewModel) {
             .padding(horizontal = 20.dp, vertical = 12.dp),
     ) {
         items(state.queue, key = QueueJob::id) { job ->
-            QueueRow(job, onCancel = { viewModel.cancelQueueJob(job.id) })
+            QueueRow(
+                job = job,
+                groupLabel = alternativeGroupLabel(state.queue, job),
+                onEdit = { viewModel.openQueueEdit(job) },
+                onCancel = { viewModel.cancelQueueJob(job.id) },
+            )
             HorizontalDivider()
         }
     }
 }
 
 @Composable
-private fun QueueRow(job: QueueJob, onCancel: () -> Unit) {
+private fun QueueRow(
+    job: QueueJob,
+    groupLabel: String?,
+    onEdit: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val editable = job.status in JobStateMachine.cancelable
+    val removable = editable || job.status == JobStatus.SUBMITTING
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 82.dp)
+            .heightIn(min = 92.dp)
             .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(job.courseName, style = MaterialTheme.typography.titleMedium)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    job.courseName,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                StatusPill(statusLabel(job.status), statusContainer(job.status), statusContent(job.status))
+            }
             Text(
-                listOf(job.teacher, channelLabel(job.channel), statusLabel(job.status))
+                listOf(job.teacher, channelLabel(job.channel))
                     .filter(String::isNotBlank)
                     .joinToString(" · "),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(job.message, style = MaterialTheme.typography.bodySmall)
+            val config = buildString {
+                append("目标 ").append(formatTargetTime(job.batchBeginTime, job.firstOffsetMs))
+                append(" · ").append(job.attempts).append("/").append(job.maxAttempts).append(" 次")
+                if (job.intervalMode == IntervalMode.FIXED) {
+                    append(" · 等间隔 ").append(job.minIntervalMs).append("ms")
+                } else {
+                    append(" · 随机 ").append(job.minIntervalMs).append("-").append(job.maxIntervalMs).append("ms")
+                }
+                if (job.firstOffsetMs != 0) {
+                    append(" · 偏移 ").append(job.firstOffsetMs).append("ms")
+                }
+            }
+            Text(config, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(job.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (!groupLabel.isNullOrBlank()) {
+                Text("备选组：$groupLabel", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+            }
         }
-        if (job.status in setOf(JobStatus.WAITING, JobStatus.PREPARING, JobStatus.RETRY_WAIT)) {
+        if (editable) {
+            TextButton(onClick = onEdit) {
+                Text("编辑")
+            }
+        }
+        if (removable) {
             IconButton(onClick = onCancel) {
                 Icon(Icons.Default.Cancel, contentDescription = "取消任务")
             }
         }
     }
+}
+
+@Composable
+private fun StatusPill(label: String, container: Color, content: Color) {
+    Surface(color = container, contentColor = content, shape = MaterialTheme.shapes.small) {
+        Text(
+            label,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            style = MaterialTheme.typography.labelSmall,
+        )
+    }
+}
+
+private fun statusContainer(status: JobStatus): Color = when (status) {
+    JobStatus.WAITING, JobStatus.CANCELLED -> Color(0xFFE3E7EC)
+    JobStatus.PREPARING -> Color(0xFFD3E4FF)
+    JobStatus.SUBMITTING, JobStatus.SUBMITTED -> Color(0xFFC2EDD7)
+    JobStatus.RETRY_WAIT, JobStatus.UNCONFIRMED, JobStatus.NEEDS_CONFIRMATION -> Color(0xFFFFDDA9)
+    JobStatus.SELECTED -> Color(0xFFA6D5BD)
+    JobStatus.AUTH_EXPIRED, JobStatus.FAILED -> Color(0xFFF3C8C5)
+}
+
+private fun statusContent(status: JobStatus): Color = when (status) {
+    JobStatus.AUTH_EXPIRED, JobStatus.FAILED -> Color(0xFF7A1C12)
+    JobStatus.RETRY_WAIT, JobStatus.UNCONFIRMED, JobStatus.NEEDS_CONFIRMATION -> Color(0xFF452B00)
+    JobStatus.PREPARING -> Color(0xFF001C39)
+    else -> Color(0xFF1B3A2F)
+}
+
+private fun alternativeGroupLabel(jobs: List<QueueJob>, job: QueueJob): String? {
+    val groupId = job.alternativeGroupId ?: return null
+    val members = jobs
+        .filter { it.alternativeGroupId == groupId }
+        .distinctBy { it.clazzId }
+        .sortedBy { it.alternativePriority }
+    if (members.isEmpty()) return null
+    return members.joinToString(" → ") { member ->
+        if (member.alternativePriority > 0) {
+            "第 ${member.alternativePriority} 备选：${member.courseName}"
+        } else {
+            "主选：${member.courseName}"
+        }
+    }
+}
+
+private fun activeAlternativeChoices(queue: List<QueueJob>, excludeClazzId: String): List<Pair<String, String?>> {
+    val active = queue.filter { job -> job.status in JobStateMachine.active && job.clazzId != excludeClazzId }
+    val seen = mutableSetOf<String>()
+    val choices = mutableListOf<Pair<String, String?>>()
+    for (job in active) {
+        val key = job.alternativeGroupId ?: "${job.batchId}:${job.clazzId}"
+        if (!seen.add(key)) continue
+        val members = queue.filter { candidate ->
+            (candidate.alternativeGroupId ?: "${candidate.batchId}:${candidate.clazzId}") == key
+        }
+        val logical = members.distinctBy { it.clazzId }.sortedBy { it.alternativePriority }
+        val label = logical.joinToString(" → ") { member ->
+            if (member.alternativePriority > 0) {
+                "第 ${member.alternativePriority} 备选：${member.courseName}"
+            } else {
+                "主选：${member.courseName}"
+            }
+        }
+        choices.add(label to job.id)
+    }
+    return choices
+}
+
+private fun formatTargetTime(batchBeginTime: String, firstOffsetMs: Int): String {
+    return runCatching {
+        val base = LocalDateTime.parse(batchBeginTime.trim().replace(' ', 'T'))
+            .toInstant(TimeZone.of("Asia/Shanghai"))
+        (base + firstOffsetMs.milliseconds)
+            .toLocalDateTime(TimeZone.of("Asia/Shanghai"))
+            .toString()
+            .replace('T', ' ')
+    }.getOrDefault("--")
 }
 
 @Composable
@@ -646,6 +855,236 @@ private fun EmptyState(icon: ImageVector, label: String) {
             Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+}
+
+@Composable
+private fun QueueAddDialog(state: AppUiState, viewModel: AppViewModel) {
+    val draft = state.queueAddDraft ?: return
+    val session = state.session ?: return
+    val batch = state.selectedBatch
+    val choices = activeAlternativeChoices(state.queue, draft.course.clazzId)
+    AlertDialog(
+        onDismissRequest = { if (!state.queueActionLoading) viewModel.dismissQueueAdd() },
+        title = { Text("加入队列") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    "${draft.course.courseName} · ${draft.course.teacher}",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (batch != null) {
+                    Text(
+                        "目标：${formatTargetTime(batch.beginTime, draft.firstOffsetText.toIntOrNull() ?: 0)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                DialogMenuField(
+                    label = "添加方式",
+                    options = listOf("直接添加（独立任务）" to null) + choices,
+                    selected = draft.alternativeToJobId,
+                    onSelect = { jobId -> viewModel.updateQueueAdd { it.copy(alternativeToJobId = jobId) } },
+                )
+                if (session.availableChannels.size > 1) {
+                    DialogMenuField(
+                        label = "通道",
+                        options = session.availableChannels.toList().map { channelLabel(it) to it.name },
+                        selected = draft.channel.name,
+                        onSelect = { name ->
+                            if (name != null) {
+                                viewModel.updateQueueAdd { it.copy(channel = ChannelKind.valueOf(name)) }
+                            }
+                        },
+                    )
+                }
+                OutlinedTextField(
+                    value = draft.maxAttemptsText,
+                    onValueChange = { raw -> viewModel.updateQueueAdd { it.copy(maxAttemptsText = raw.filter(Char::isDigit).take(2)) } },
+                    label = { Text("尝试次数（1-10）") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    IntervalMode.entries.forEachIndexed { index, mode ->
+                        SegmentedButton(
+                            selected = draft.intervalMode == mode,
+                            onClick = { viewModel.updateQueueAdd { it.copy(intervalMode = mode) } },
+                            shape = SegmentedButtonDefaults.itemShape(index, IntervalMode.entries.size),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(if (mode == IntervalMode.RANDOM) "随机间隔" else "等间隔")
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = draft.minIntervalText,
+                    onValueChange = { raw -> viewModel.updateQueueAdd { it.copy(minIntervalText = raw.filter(Char::isDigit).take(4)) } },
+                    label = { Text(if (draft.intervalMode == IntervalMode.FIXED) "间隔 ms" else "最小间隔 ms") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (draft.intervalMode == IntervalMode.RANDOM) {
+                    OutlinedTextField(
+                        value = draft.maxIntervalText,
+                        onValueChange = { raw -> viewModel.updateQueueAdd { it.copy(maxIntervalText = raw.filter(Char::isDigit).take(4)) } },
+                        label = { Text("最大间隔 ms") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                OutlinedTextField(
+                    value = draft.firstOffsetText,
+                    onValueChange = { raw -> viewModel.updateQueueAdd { it.copy(firstOffsetText = filterSignedInt(raw)) } },
+                    label = { Text("首请求偏移 ms（-60000~60000）") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = viewModel::submitQueueAdd, enabled = !state.queueActionLoading) {
+                if (state.queueActionLoading) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text("添加")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = viewModel::dismissQueueAdd, enabled = !state.queueActionLoading) {
+                Text("取消")
+            }
+        },
+    )
+}
+
+@Composable
+private fun QueueEditDialog(state: AppUiState, viewModel: AppViewModel) {
+    val draft = state.queueEditDraft ?: return
+    AlertDialog(
+        onDismissRequest = { if (!state.queueActionLoading) viewModel.dismissQueueEdit() },
+        title = { Text("修改抢课方式") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedTextField(
+                    value = draft.maxAttemptsText,
+                    onValueChange = { raw -> viewModel.updateQueueEdit { it.copy(maxAttemptsText = raw.filter(Char::isDigit).take(2)) } },
+                    label = { Text("尝试次数（1-10）") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    IntervalMode.entries.forEachIndexed { index, mode ->
+                        SegmentedButton(
+                            selected = draft.intervalMode == mode,
+                            onClick = { viewModel.updateQueueEdit { it.copy(intervalMode = mode) } },
+                            shape = SegmentedButtonDefaults.itemShape(index, IntervalMode.entries.size),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(if (mode == IntervalMode.RANDOM) "随机间隔" else "等间隔")
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = draft.minIntervalText,
+                    onValueChange = { raw -> viewModel.updateQueueEdit { it.copy(minIntervalText = raw.filter(Char::isDigit).take(4)) } },
+                    label = { Text(if (draft.intervalMode == IntervalMode.FIXED) "间隔 ms" else "最小间隔 ms") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (draft.intervalMode == IntervalMode.RANDOM) {
+                    OutlinedTextField(
+                        value = draft.maxIntervalText,
+                        onValueChange = { raw -> viewModel.updateQueueEdit { it.copy(maxIntervalText = raw.filter(Char::isDigit).take(4)) } },
+                        label = { Text("最大间隔 ms") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                OutlinedTextField(
+                    value = draft.firstOffsetText,
+                    onValueChange = { raw -> viewModel.updateQueueEdit { it.copy(firstOffsetText = filterSignedInt(raw)) } },
+                    label = { Text("首请求偏移 ms（-60000~60000）") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = viewModel::submitQueueEdit, enabled = !state.queueActionLoading) {
+                if (state.queueActionLoading) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text("保存")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = viewModel::dismissQueueEdit, enabled = !state.queueActionLoading) {
+                Text("取消")
+            }
+        },
+    )
+}
+
+@Composable
+private fun DialogMenuField(
+    label: String,
+    options: List<Pair<String, String?>>,
+    selected: String?,
+    onSelect: (String?) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium)
+        OutlinedButton(
+            onClick = { expanded = true },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                options.firstOrNull { it.second == selected }?.first ?: "请选择",
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.widthIn(min = 240.dp, max = 420.dp),
+        ) {
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option.first, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                    onClick = {
+                        expanded = false
+                        onSelect(option.second)
+                    },
+                )
+            }
+        }
+    }
+}
+
+private fun filterSignedInt(text: String): String {
+    val trimmed = text.trim()
+    val sign = if (trimmed.startsWith("-")) "-" else ""
+    return sign + trimmed.filter(Char::isDigit)
 }
 
 private fun channelLabel(channel: ChannelKind): String = when (channel) {

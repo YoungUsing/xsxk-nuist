@@ -8,6 +8,7 @@ import cn.edu.nuist.xsxk.data.repository.XsxkRepository
 import cn.edu.nuist.xsxk.domain.model.BatchInfo
 import cn.edu.nuist.xsxk.domain.model.ChannelKind
 import cn.edu.nuist.xsxk.domain.model.CourseClass
+import cn.edu.nuist.xsxk.domain.model.IntervalMode
 import cn.edu.nuist.xsxk.domain.model.JobStatus
 import cn.edu.nuist.xsxk.domain.model.QueueJob
 import cn.edu.nuist.xsxk.domain.model.TeachingClassType
@@ -38,6 +39,34 @@ enum class AppSection {
     SETTINGS,
 }
 
+data class QueueDraft(
+    val course: CourseClass,
+    val alternativeToJobId: String? = null,
+    val channel: ChannelKind = ChannelKind.DIRECT,
+    val maxAttemptsText: String = "10",
+    val intervalMode: IntervalMode = IntervalMode.RANDOM,
+    val minIntervalText: String = "50",
+    val maxIntervalText: String = "200",
+    val firstOffsetText: String = "0",
+)
+
+data class QueueEditDraft(
+    val jobId: String,
+    val maxAttemptsText: String,
+    val intervalMode: IntervalMode,
+    val minIntervalText: String,
+    val maxIntervalText: String,
+    val firstOffsetText: String,
+)
+
+data class RetryConfig(
+    val maxAttempts: Int,
+    val minIntervalMs: Int,
+    val maxIntervalMs: Int,
+    val firstOffsetMs: Int,
+    val intervalMode: IntervalMode,
+)
+
 data class AppUiState(
     val loginMode: LoginMode = LoginMode.PASSWORD,
     val channel: ChannelKind = ChannelKind.DIRECT,
@@ -58,10 +87,16 @@ data class AppUiState(
     val courses: List<CourseClass> = emptyList(),
     val courseSearch: String = "",
     val coursesLoading: Boolean = false,
+    val courseTotal: Int = 0,
+    val coursePage: Int = 1,
+    val coursePageSize: Int = 50,
     val queue: List<QueueJob> = emptyList(),
     val unreadableQueueSnapshotCount: Int = 0,
     val selectedCourses: List<CourseClass> = emptyList(),
     val selectedLoading: Boolean = false,
+    val queueAddDraft: QueueDraft? = null,
+    val queueEditDraft: QueueEditDraft? = null,
+    val queueActionLoading: Boolean = false,
 )
 
 class AppViewModel(
@@ -163,6 +198,8 @@ class AppViewModel(
                     teachingTypes = emptyList(),
                     selectedType = null,
                     courses = emptyList(),
+                    courseTotal = 0,
+                    coursePage = 1,
                     coursesLoading = true,
                     error = null,
                 )
@@ -176,11 +213,14 @@ class AppViewModel(
         refreshCourses()
     }
 
-    fun refreshCourses() {
+    fun refreshCourses() = loadCoursePage(1)
+
+    fun loadCoursePage(page: Int) {
         val current = mutableState.value
         val session = current.session ?: return
         val batch = current.selectedBatch ?: return
         val type = current.selectedType ?: return
+        val requested = maxOf(1, page)
         scope.launch {
             mutableState.update { it.copy(coursesLoading = true, error = null) }
             runCatching {
@@ -188,58 +228,179 @@ class AppViewModel(
                     session = session,
                     batchId = batch.code,
                     type = type.teachingClassType,
-                    pageNumber = 1,
-                    pageSize = 100,
+                    pageNumber = requested,
+                    pageSize = current.coursePageSize,
                 )
-            }.onSuccess { page ->
-                mutableState.update { it.copy(courses = page.rows, coursesLoading = false) }
+            }.onSuccess { pageResult ->
+                mutableState.update {
+                    it.copy(
+                        courses = pageResult.rows,
+                        coursesLoading = false,
+                        courseTotal = pageResult.total,
+                        coursePage = pageResult.pageNumber,
+                    )
+                }
             }.onFailure(::showError)
         }
     }
 
+    fun nextCoursePage() {
+        val current = mutableState.value
+        if (current.coursePage * current.coursePageSize < current.courseTotal) {
+            loadCoursePage(current.coursePage + 1)
+        }
+    }
+
+    fun prevCoursePage() {
+        val current = mutableState.value
+        if (current.coursePage > 1) loadCoursePage(current.coursePage - 1)
+    }
+
     fun addToQueue(course: CourseClass) {
+        // 官方页面桥等快捷入口：使用默认参数直接入队
         val current = mutableState.value
         val session = current.session ?: return
         val batch = current.selectedBatch ?: return
         val type = current.selectedType ?: return
-        val secretVal = course.secretVal
-        if (secretVal.isNullOrBlank()) {
+        runCatching {
+            addCourseToQueue(
+                course = course,
+                session = session,
+                batch = batch,
+                type = type,
+                channel = resolveChannel(current.channel, session),
+                retry = RetryConfig(maxAttempts = 30, minIntervalMs = 200, maxIntervalMs = 800, firstOffsetMs = 0, intervalMode = IntervalMode.RANDOM),
+                alternativeToJobId = null,
+                navigateToQueue = true,
+            )
+        }.onFailure(::showError)
+    }
+
+    fun openQueueAdd(course: CourseClass) {
+        val current = mutableState.value
+        val session = current.session ?: return
+        if (course.secretVal.isNullOrBlank()) {
             mutableState.update { it.copy(error = "课程缺少教学班安全参数，请刷新后重试") }
             return
         }
-        val now = Clock.System.now().toEpochMilliseconds()
-        if (current.queue.any { it.clazzId == course.clazzId && it.status != JobStatus.CANCELLED }) {
-            mutableState.update { it.copy(error = "该教学班已在队列中") }
+        mutableState.update {
+            it.copy(
+                queueAddDraft = QueueDraft(
+                    course = course,
+                    channel = resolveChannel(current.channel, session),
+                ),
+            )
+        }
+    }
+
+    fun dismissQueueAdd() = mutableState.update { it.copy(queueAddDraft = null) }
+
+    fun updateQueueAdd(transform: (QueueDraft) -> QueueDraft) {
+        mutableState.update { state ->
+            val draft = state.queueAddDraft ?: return@update state
+            state.copy(queueAddDraft = transform(draft))
+        }
+    }
+
+    fun submitQueueAdd() {
+        val current = mutableState.value
+        val draft = current.queueAddDraft ?: return
+        val session = current.session ?: return
+        val batch = current.selectedBatch ?: return
+        val type = current.selectedType ?: return
+        if (current.queueActionLoading) return
+        val retry = runCatching {
+            parseRetryConfig(
+                maxAttemptsText = draft.maxAttemptsText,
+                intervalMode = draft.intervalMode,
+                minIntervalText = draft.minIntervalText,
+                maxIntervalText = draft.maxIntervalText,
+                firstOffsetText = draft.firstOffsetText,
+            )
+        }.getOrElse { failure ->
+            showError(failure)
             return
         }
+        mutableState.update { it.copy(queueActionLoading = true, error = null) }
         runCatching {
-            val engine = queueEngine ?: createQueueEngine(session).also { queueEngine = it }
-            val channel = when (current.channel) {
-                ChannelKind.DUAL -> session.primary.channel
-                else -> current.channel
-            }
-            engine.addJob(
-                id = "${course.clazzId}-$now",
+            addCourseToQueue(
+                course = draft.course,
+                session = session,
+                batch = batch,
+                type = type,
+                channel = draft.channel,
+                retry = retry,
+                alternativeToJobId = draft.alternativeToJobId,
+                navigateToQueue = true,
+            )
+        }.onSuccess {
+            mutableState.update { it.copy(queueAddDraft = null, queueActionLoading = false) }
+        }.onFailure { failure ->
+            showError(failure)
+            mutableState.update { it.copy(queueActionLoading = false) }
+        }
+    }
+
+    fun openQueueEdit(job: QueueJob) {
+        mutableState.update {
+            it.copy(
+                queueEditDraft = QueueEditDraft(
+                    jobId = job.id,
+                    maxAttemptsText = job.maxAttempts.toString(),
+                    intervalMode = job.intervalMode,
+                    minIntervalText = job.minIntervalMs.toString(),
+                    maxIntervalText = job.maxIntervalMs.toString(),
+                    firstOffsetText = job.firstOffsetMs.toString(),
+                ),
+            )
+        }
+    }
+
+    fun dismissQueueEdit() = mutableState.update { it.copy(queueEditDraft = null) }
+
+    fun updateQueueEdit(transform: (QueueEditDraft) -> QueueEditDraft) {
+        mutableState.update { state ->
+            val draft = state.queueEditDraft ?: return@update state
+            state.copy(queueEditDraft = transform(draft))
+        }
+    }
+
+    fun submitQueueEdit() {
+        val current = mutableState.value
+        val draft = current.queueEditDraft ?: return
+        val session = current.session ?: return
+        val engine = queueEngine ?: return
+        if (current.queueActionLoading) return
+        val retry = runCatching {
+            parseRetryConfig(
+                maxAttemptsText = draft.maxAttemptsText,
+                intervalMode = draft.intervalMode,
+                minIntervalText = draft.minIntervalText,
+                maxIntervalText = draft.maxIntervalText,
+                firstOffsetText = draft.firstOffsetText,
+            )
+        }.getOrElse { failure ->
+            showError(failure)
+            return
+        }
+        mutableState.update { it.copy(queueActionLoading = true, error = null) }
+        runCatching {
+            engine.updateJobConfig(
                 owner = session.primary.student.studentId,
-                authToken = session.token,
-                batchId = batch.code,
-                batchBeginTime = batch.beginTime,
-                startTimeMs = parseBatchStart(batch.beginTime),
-                clazzType = type.teachingClassType,
-                clazzId = course.clazzId,
-                secretVal = secretVal,
-                courseName = course.courseName,
-                teacher = course.teacher,
-                maxAttempts = 30,
-                minIntervalMs = 200,
-                maxIntervalMs = 800,
-                channel = channel,
-                useVpn = channel == ChannelKind.VPN,
+                jobId = draft.jobId,
+                maxAttempts = retry.maxAttempts,
+                minIntervalMs = retry.minIntervalMs,
+                maxIntervalMs = retry.maxIntervalMs,
+                firstOffsetMs = retry.firstOffsetMs,
+                intervalMode = retry.intervalMode,
             )
             publishQueue(engine, session)
-            mutableState.update { it.copy(section = AppSection.QUEUE) }
-            startQueueRunner(engine, session)
-        }.onFailure(::showError)
+        }.onSuccess {
+            mutableState.update { it.copy(queueEditDraft = null, queueActionLoading = false) }
+        }.onFailure { failure ->
+            showError(failure)
+            mutableState.update { it.copy(queueActionLoading = false) }
+        }
     }
 
     fun cancelQueueJob(jobId: String) {
@@ -329,20 +490,12 @@ class AppViewModel(
                     teachingTypes = types,
                     selectedType = selectedType,
                     coursesLoading = selectedType != null,
+                    courseTotal = 0,
+                    coursePage = 1,
                 )
             }
             if (selectedType != null) {
-                runCatching {
-                    repository.getCourses(
-                        session = session,
-                        batchId = batch.code,
-                        type = selectedType.teachingClassType,
-                        pageNumber = 1,
-                        pageSize = 100,
-                    )
-                }.onSuccess { page ->
-                    mutableState.update { it.copy(courses = page.rows, coursesLoading = false) }
-                }.onFailure(::showError)
+                loadCoursePage(1)
             }
         }.onFailure(::showError)
     }
@@ -354,6 +507,7 @@ class AppViewModel(
                 captchaLoading = false,
                 coursesLoading = false,
                 selectedLoading = false,
+                queueActionLoading = false,
                 error = error.message ?: error::class.simpleName ?: "未知错误",
             )
         }
@@ -415,6 +569,85 @@ class AppViewModel(
         val jobs = engine.listJobs(owner)
         queueStore.replaceAll(owner, engine.snapshots(owner))
         mutableState.update { it.copy(queue = jobs, unreadableQueueSnapshotCount = 0) }
+    }
+
+    private fun addCourseToQueue(
+        course: CourseClass,
+        session: ActiveSession,
+        batch: BatchInfo,
+        type: TeachingClassType,
+        channel: ChannelKind,
+        retry: RetryConfig,
+        alternativeToJobId: String?,
+        navigateToQueue: Boolean,
+    ) {
+        val secretVal = course.secretVal
+        if (secretVal.isNullOrBlank()) error("课程缺少教学班安全参数，请刷新后重试")
+        val current = mutableState.value
+        if (current.queue.any { it.clazzId == course.clazzId && it.status != JobStatus.CANCELLED }) {
+            error("该教学班已在队列中")
+        }
+        val engine = queueEngine ?: createQueueEngine(session).also { queueEngine = it }
+        val now = Clock.System.now().toEpochMilliseconds()
+        engine.addJob(
+            id = "${course.clazzId}-$now",
+            owner = session.primary.student.studentId,
+            authToken = session.token,
+            batchId = batch.code,
+            batchBeginTime = batch.beginTime,
+            startTimeMs = parseBatchStart(batch.beginTime),
+            clazzType = type.teachingClassType,
+            clazzId = course.clazzId,
+            secretVal = secretVal,
+            courseName = course.courseName,
+            teacher = course.teacher,
+            maxAttempts = retry.maxAttempts,
+            minIntervalMs = retry.minIntervalMs,
+            maxIntervalMs = retry.maxIntervalMs,
+            firstOffsetMs = retry.firstOffsetMs,
+            intervalMode = retry.intervalMode,
+            channel = channel,
+            useVpn = channel == ChannelKind.VPN,
+            alternativeToJobId = alternativeToJobId,
+        )
+        publishQueue(engine, session)
+        if (navigateToQueue) {
+            mutableState.update { it.copy(section = AppSection.QUEUE) }
+        }
+        startQueueRunner(engine, session)
+    }
+
+    private fun resolveChannel(requested: ChannelKind, session: ActiveSession): ChannelKind {
+        val resolved = if (requested == ChannelKind.DUAL) session.primary.channel else requested
+        return if (resolved in session.availableChannels) resolved else session.primary.channel
+    }
+
+    private fun parseRetryConfig(
+        maxAttemptsText: String,
+        intervalMode: IntervalMode,
+        minIntervalText: String,
+        maxIntervalText: String,
+        firstOffsetText: String,
+    ): RetryConfig {
+        val maxAttempts = maxAttemptsText.toIntOrNull()
+        require(maxAttempts != null && maxAttempts in 1..10) { "尝试次数需为 1-10 的整数" }
+        val minInterval = minIntervalText.toIntOrNull()
+        require(minInterval != null && minInterval in 10..5_000) { "间隔需为 10-5000 ms" }
+        val maxIntervalRaw = maxIntervalText.toIntOrNull()
+        require(maxIntervalRaw != null && maxIntervalRaw in 10..5_000) { "间隔需为 10-5000 ms" }
+        val maxInterval = if (intervalMode == IntervalMode.FIXED) minInterval else maxIntervalRaw
+        if (intervalMode == IntervalMode.RANDOM) {
+            require(maxInterval >= minInterval) { "随机间隔下限不能大于上限" }
+        }
+        val firstOffset = firstOffsetText.toIntOrNull()
+        require(firstOffset != null && firstOffset in -60_000..60_000) { "首请求偏移无效（-60000~60000 ms）" }
+        return RetryConfig(
+            maxAttempts = maxAttempts,
+            minIntervalMs = minInterval,
+            maxIntervalMs = maxInterval,
+            firstOffsetMs = firstOffset,
+            intervalMode = intervalMode,
+        )
     }
 
     private fun parseBatchStart(value: String): Long {

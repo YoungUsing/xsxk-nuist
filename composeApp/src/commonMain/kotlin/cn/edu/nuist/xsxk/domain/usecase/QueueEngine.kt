@@ -147,6 +147,7 @@ class QueueEngine(
         channel: ChannelKind = ChannelKind.DIRECT,
         useVpn: Boolean = false,
         alternativeGroupId: String? = null,
+        alternativeToJobId: String? = null,
         alternativePriority: Int = 0,
         linkGroupId: String? = null,
         selectionOptions: SelectionOptions? = null,
@@ -154,6 +155,63 @@ class QueueEngine(
         require(id !in jobs) { "任务已存在" }
         require(maxAttempts > 0) { "最大尝试次数必须大于 0" }
         require(minIntervalMs > 0 && maxIntervalMs >= minIntervalMs) { "重试间隔无效" }
+        require(firstOffsetMs in -60_000..60_000) { "首请求偏移无效（-60000~60000 ms）" }
+
+        val duplicate = jobs.values.any { candidate ->
+            candidate.public.owner == owner &&
+                candidate.public.batchId == batchId &&
+                candidate.public.clazzType == clazzType &&
+                candidate.public.clazzId == clazzId &&
+                candidate.public.channel == channel &&
+                candidate.public.status in JobStateMachine.active
+        }
+        require(!duplicate) { "该教学班已有活跃任务" }
+
+        var resolvedGroupId = alternativeGroupId
+        var resolvedPriority = alternativePriority
+        if (alternativeToJobId != null) {
+            val alternative = jobs[alternativeToJobId]
+                ?: throw IllegalArgumentException("备选目标不存在或已结束")
+            require(alternative.public.owner == owner) { "备选目标不存在或已结束" }
+            require(alternative.public.status in JobStateMachine.active) { "备选目标不存在或已结束" }
+            require(alternative.public.batchId == batchId) { "备选任务必须属于同一批次" }
+            require(alternative.public.clazzId != clazzId) { "不能将同一教学班添加为备选" }
+            val groupId = alternative.public.alternativeGroupId
+                ?: "group-${nowMs()}-${random.nextInt(1_000_000)}"
+            // 把目标教学班的同链路活跃任务并入同一备选组（与 Python 基线一致）
+            jobs.values
+                .filter { related ->
+                    related.public.owner == owner &&
+                        related.public.batchId == batchId &&
+                        related.public.clazzType == clazzType &&
+                        related.public.clazzId == alternative.public.clazzId &&
+                        related.public.status in JobStateMachine.active
+                }
+                .forEach { related ->
+                    jobs[related.public.id] = related.copy(
+                        public = related.public.copy(
+                            alternativeGroupId = groupId,
+                            alternativePriority = alternative.public.alternativePriority,
+                            updatedAt = nowMs(),
+                        ),
+                    )
+                }
+            resolvedGroupId = groupId
+            val sameChoice = jobs.values.firstOrNull { candidate ->
+                candidate.public.owner == owner &&
+                    candidate.public.batchId == batchId &&
+                    candidate.public.clazzId == clazzId &&
+                    candidate.public.alternativeGroupId == groupId
+            }
+            resolvedPriority = if (sameChoice != null) {
+                sameChoice.public.alternativePriority
+            } else {
+                (jobs.values.asSequence()
+                    .filter { it.public.owner == owner && it.public.alternativeGroupId == groupId }
+                    .map { it.public.alternativePriority }
+                    .maxOrNull() ?: 0) + 1
+            }
+        }
 
         val createdAt = nowMs()
         val public = QueueJob(
@@ -171,8 +229,8 @@ class QueueEngine(
             firstOffsetMs = firstOffsetMs,
             intervalMode = intervalMode,
             channel = channel,
-            alternativeGroupId = alternativeGroupId,
-            alternativePriority = alternativePriority,
+            alternativeGroupId = resolvedGroupId,
+            alternativePriority = resolvedPriority,
             linkGroupId = linkGroupId,
             nextAttemptAt = startTimeMs + firstOffsetMs,
             createdAt = createdAt,
@@ -241,6 +299,50 @@ class QueueEngine(
         .map { it.public.id }
         .toList()
         .count(::cancel)
+
+    fun updateJobConfig(
+        owner: String,
+        jobId: String,
+        maxAttempts: Int,
+        minIntervalMs: Int,
+        maxIntervalMs: Int,
+        firstOffsetMs: Int,
+        intervalMode: IntervalMode,
+    ): QueueJob {
+        val job = jobs[jobId] ?: throw IllegalArgumentException("任务不存在")
+        require(job.public.owner == owner) { "任务不属于当前用户" }
+        require(job.public.status in JobStateMachine.cancelable) { "任务当前状态不可修改" }
+        require(maxAttempts > job.public.attempts) { "尝试次数须大于已执行次数" }
+        require(minIntervalMs in 10..5_000) { "间隔需为 10-5000 ms" }
+        require(maxIntervalMs in 10..5_000) { "间隔需为 10-5000 ms" }
+        require(firstOffsetMs in -60_000..60_000) { "首请求偏移无效（-60000~60000 ms）" }
+        val normalizedMax = if (intervalMode == IntervalMode.FIXED) minIntervalMs else maxIntervalMs
+        if (intervalMode == IntervalMode.RANDOM) {
+            require(normalizedMax >= minIntervalMs) { "随机间隔下限不能大于上限" }
+        }
+
+        val currentTime = nowMs()
+        val updatedPublic = job.public.copy(
+            maxAttempts = maxAttempts,
+            minIntervalMs = minIntervalMs,
+            maxIntervalMs = normalizedMax,
+            firstOffsetMs = firstOffsetMs,
+            intervalMode = intervalMode,
+            updatedAt = currentTime,
+        )
+        val nextAttemptAt = when (job.public.status) {
+            JobStatus.WAITING -> {
+                val firstAt = job.startTimeMs + firstOffsetMs
+                if (job.public.prepared) maxOf(firstAt, currentTime) else firstAt
+            }
+            JobStatus.RETRY_WAIT -> currentTime + nextRetryDelay(job.copy(public = updatedPublic))
+            else -> updatedPublic.nextAttemptAt
+        }
+        jobs[jobId] = job.copy(
+            public = updatedPublic.copy(nextAttemptAt = nextAttemptAt),
+        )
+        return updatedPublic.copy(nextAttemptAt = nextAttemptAt)
+    }
 
     suspend fun submit(jobId: String) {
         val job = jobs[jobId] ?: return
